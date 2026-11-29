@@ -184,13 +184,16 @@ def execute_inline(db: Session, app, session_id: str, operation: str, payload: d
     # Close this request's read transaction before another session writes.
     db.commit()
     if job.status == "queued":
-        run_job(app, job_id, propagate=True)
+        # For questions, return the persisted outcome on both first delivery and replay.
+        run_job(app, job_id, propagate=operation != "ask")
     db.expire_all()
     job = get_job(db, session_id, job_id)
     if job.status in ("queued", "running"):
         raise ApiError(409, "operation_in_progress", "该请求正在处理中，请查看任务状态。")
     if job.status != "succeeded":
-        raise ApiError(job.error_status or 409, job.error_code or "processing_failed", job.error_message or "任务失败，请使用新的请求编号重试。")
+        raise ApiError(job.error_status or 409, job.error_code or "processing_failed",
+                       job.error_message or "任务失败，请使用新的请求编号重试。",
+                       job_status=job.status if operation == "ask" else None)
     return job
 
 

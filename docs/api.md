@@ -651,7 +651,7 @@ Invoke-RestMethod "$baseUri/sessions/$sid/usage" | ConvertTo-Json -Depth 8
 
 问答 POST 的问题不能为空，最多 2000 字符；请求头沿用认证与 CSRF，另带 `Idempotency-Key`。成功返回 `id/session_id/question/status/answers/context_version/provider/is_mock/created_at/notice`。状态为 `answered / insufficient / out_of_scope`，后两种返回空 answers，直接显示 notice，不能伪造回答。每条答案包含纯文本 `text` 和 `sources`；来源为 `kind=segment` 时包含 `segment_id/text`，为 `kind=field` 时包含 `field_key/label/value/origin`。前端用实际段落 ID 定位原句，字段来源打开病历抽屉。
 
-`context_version` 包含转录 ID、revision、state、record_kind（transcript/draft/confirmed）、draft_revision、confirmed_version 等；这是一条回答引用的保存版本，后续记录变化不会改写历史答案。回答期间原文或病历变化时，后端拒绝保存过时答案并返回 409 `assistant_context_changed` 或 `job_input_changed`；页面保留问题，不自动反复收费重试。`operation_in_progress` 表示任务仍在执行，重试相同问题保留幂等键。已确认记录允许只读问答。现有问答接口没有多轮对话上下文参数，每条问题均独立查询本次记录。
+`context_version` 包含转录 ID、revision、state、record_kind（transcript/draft/confirmed）、draft_revision、confirmed_version 等；这是一条回答引用的保存版本，后续记录变化不会改写历史答案。回答期间原文或病历变化时，后端拒绝保存过时答案并返回 409 `assistant_context_changed` 或 `job_input_changed`；页面保留问题，不自动反复收费重试。`operation_in_progress` 表示任务仍在执行，重试相同问题保留幂等键。后端已记录失败或中断的问答任务会在错误正文中返回 `job_status`（`failed` 或 `interrupted`）。医生再次提交时使用新幂等键；网络超时、网关错误等结果未知的请求沿用原键。问答依据包含说话人整理结果时，`context_version.dialogue_id` 标识该版本。已确认记录允许只读问答。现有问答接口没有多轮对话上下文参数，每条问题均独立查询本次记录。
 
 实时入口已实现，但接收的是**外部识别后的最终文字**。不能把 `transcript/stream` 理解为浏览器麦克风录音、音频 WebSocket 或 ESP32 原始片段上传接口。设备需绑定会话 ID，遵守第 7 节的连续 seq、request_id 幂等及版本冲突规则；结束前应停止采集并确认最后批次已提交。可选 `/sessions/realtime` 网关仍为提案。
 

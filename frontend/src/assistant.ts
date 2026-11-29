@@ -22,6 +22,7 @@ export interface AssistantTurn {
     transcript_id: string;
     transcript_revision: number;
     transcript_state: string;
+    dialogue_id?: string | null;
     record_kind: "transcript" | "draft" | "confirmed";
     draft_revision: number | null;
     confirmed_version: number | null;
@@ -46,6 +47,8 @@ export function answerIsOlder(turn: AssistantTurn, session: SessionDetail) {
   const v = turn.context_version;
   return v.transcript_id !== session.transcript?.id ||
     v.transcript_revision !== session.transcript?.revision ||
+    v.transcript_state !== session.transcript?.state ||
+    (v.dialogue_id ?? null) !== (session.dialogue?.id ?? null) ||
     v.draft_revision !== (session.draft?.revision ?? null) ||
     v.confirmed_version !== (session.confirmed_version || null);
 }

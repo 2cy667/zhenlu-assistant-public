@@ -272,6 +272,8 @@ function DraftEditor({
               <div className="field-head">
                 <div className="field-title-row">
                   <label
+                    id={`draft-label-${field.key}`}
+                    tabIndex={-1}
                     className="field-label"
                     htmlFor={`draft-field-${field.key}`}
                   >

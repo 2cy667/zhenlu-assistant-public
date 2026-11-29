@@ -70,7 +70,7 @@ export function Workspace({
   const [draftDirty, setDraftDirty] = useState(false);
   const [chatDirty, setChatDirty] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
-  const [draftOpen, setDraftOpen] = useState(false);
+  const [draftView, setDraftView] = useState<{ field?: string } | null>(null);
   const [manualDirty, setManualDirty] = useState(false);
   const [followUpDirty, setFollowUpDirty] = useState(false);
   useEffect(
@@ -241,6 +241,11 @@ export function Workspace({
     }, "实时转写已开启，等待采集端发送识别结果。");
   }
 
+  function openDraft(field?: string) {
+    if (field) setSelectedFieldKey(field);
+    setDraftView({ field });
+  }
+
   async function handleSave(
     fields: Array<{
       field_key: string;
@@ -316,7 +321,7 @@ export function Workspace({
                 onFreshness={setRealtimeFresh}
               />
             )}
-            {!workspace.realtime && <LiveTranscriptControl workspace={workspace} fresh={live.fresh} error={live.error || actionError || ""} busy={!!busy} disabled={deviceDisconnected || chatBusy} onStart={beginStream} onFinish={finishStream} />}
+            {!workspace.realtime && <LiveTranscriptControl workspace={workspace} fresh={live.fresh} error={live.error || actionError || ""} busy={!!busy} disabled={deviceDisconnected || chatBusy} manualDirty={manualDirty} onStart={beginStream} onFinish={finishStream} />}
             {workspace.patient_ref ? (
               <span className="patient-ref">{workspace.patient_ref}</span>
             ) : null}
@@ -328,7 +333,7 @@ export function Workspace({
           </p>
         </div>
         <div className="workspace-header-actions">
-          <button className="btn btn-primary btn-small" onClick={() => setDraftOpen(true)} aria-haspopup="dialog">{workspace.draft?.status === "confirmed" ? "查看病历" : "病历草稿"}{draftDirty ? " · 未保存" : ""}</button>
+          <button className="btn btn-primary btn-small" onClick={() => openDraft()} aria-haspopup="dialog">{workspace.draft?.status === "confirmed" ? "查看病历" : "病历草稿"}{draftDirty ? " · 未保存" : ""}</button>
           <button
             className="btn btn-secondary btn-small transcript-focus-toggle"
             aria-pressed={transcriptOnly}
@@ -488,9 +493,9 @@ export function Workspace({
             onGuidanceLocate={locateSentences}
           />
         </div>
-        <AssistantChat key={workspace.id} workspace={workspace} disabled={deviceDisconnected || !!busy} draftDirty={draftDirty} onBusyChange={setChatBusy} onDirtyChange={setChatDirty} onLocate={locateSentences} onOpenDraft={(field) => { if (field) setSelectedFieldKey(field); setDraftOpen(true); }} />
+        <AssistantChat key={workspace.id} workspace={workspace} disabled={deviceDisconnected || !!busy} draftDirty={draftDirty} onBusyChange={setChatBusy} onDirtyChange={setChatDirty} onLocate={locateSentences} onOpenDraft={openDraft} />
       </div>
-      <Modal open={draftOpen && !sourceOpen && !exportOpen} className="draft-dialog" title="病历草稿与审核" subtitle="收起后保留本次未保存输入，确认后才能导出正式病历。" onClose={() => setDraftOpen(false)} closeDisabled={!!busy}>
+      <Modal open={!!draftView && !sourceOpen && !exportOpen} initialFocusId={draftView?.field && `draft-label-${draftView.field}`} className="draft-dialog" title="病历草稿与审核" subtitle="收起后保留本次未保存输入，确认后才能导出正式病历。" onClose={() => setDraftView(null)} closeDisabled={!!busy}>
         <DraftPanel
           workspace={workspace}
           busy={chatBusy ? "generate" : busy}

@@ -13,6 +13,7 @@ interface ModalProps {
   closeDisabled?: boolean;
   className?: string;
   open?: boolean;
+  initialFocusId?: string;
 }
 
 export function Modal({
@@ -24,18 +25,25 @@ export function Modal({
   closeDisabled = false,
   className = "",
   open = true,
+  initialFocusId,
 }: ModalProps) {
   const panel = useRef<HTMLElement>(null);
   const titleId = useId();
   useEffect(() => {
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
-    panel.current?.focus();
+    const target = initialFocusId ? document.getElementById(initialFocusId) : null;
+    if (target && panel.current?.contains(target)) {
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "center" });
+    } else {
+      panel.current?.focus();
+    }
     return () => {
       if (!document.body.classList.contains("authentication-locked"))
         previous?.focus();
     };
-  }, [open]);
+  }, [open, initialFocusId]);
   useEffect(() => {
     if (!open) return;
     if (openModalCount++ === 0) originalOverflow = document.body.style.overflow;

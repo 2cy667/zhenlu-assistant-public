@@ -82,7 +82,10 @@ export function AssistantChat({ workspace, disabled, draftDirty, onBusyChange, o
     } catch (e) {
       if (!mounted.current) return;
       // Keep the key after an ambiguous transport failure: retry retrieves the same job/answer.
-      if (e instanceof ApiRequestError && e.status > 0 && e.status < 500 && e.code !== "operation_in_progress") pendingRequest.current = null;
+      if (e instanceof ApiRequestError &&
+          (e.jobStatus === "failed" || e.jobStatus === "interrupted" || e.code === "idempotency_conflict")) {
+        pendingRequest.current = null;
+      }
       setError(e instanceof DOMException && e.name === "AbortError"
         ? "等待回答超时，问题已保留。再次发送将核对原请求的处理结果。"
         : errorMessage(e));
