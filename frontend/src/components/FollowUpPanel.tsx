@@ -12,6 +12,7 @@ import {
 import type { GuidanceStatus, SessionDetail } from "../types";
 import { errorMessage } from "../utils";
 import { PatientPicker } from "./PatientPicker";
+import { SpeakerChip } from "./SpeakerChip";
 
 const labels: Record<GuidanceStatus, string> = {
   open: "待核实",
@@ -183,12 +184,12 @@ export function FollowUpPanel({
                   <p>本次记录：{pair?.current_value ?? "待生成草稿"}</p>
                   {f.sources.map((s) => (
                     <p key={s.id}>
-                      上次原话 · {s.speaker}：{s.text}
+                      上次原话 · <SpeakerChip speaker={s.speaker} /> {s.text}
                     </p>
                   ))}
                   {pair?.current_sources.map((s) => (
                     <p key={s.id}>
-                      本次原话 · {s.speaker}：{s.text}
+                      本次原话 · <SpeakerChip speaker={s.speaker} /> {s.text}
                     </p>
                   ))}
                 </details>

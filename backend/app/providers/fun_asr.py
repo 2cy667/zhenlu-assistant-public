@@ -53,9 +53,7 @@ class AsrProviderError(Exception):
 @dataclass(frozen=True)
 class _SentenceEvent:
     sentence_id: int
-    text: str
-    start_ms: int | None
-    end_ms: int | None
+    segment: AsrSegment
     is_final: bool
     billed_seconds: int | None
 
@@ -64,7 +62,7 @@ class _TaskState:
     __slots__ = ("sentences", "billed_seconds", "started", "finished", "error")
 
     def __init__(self) -> None:
-        self.sentences: dict[int, tuple[str, int | None, int | None]] = {}
+        self.sentences: dict[int, AsrSegment] = {}
         self.billed_seconds = 0
         self.started = False
         self.finished = False
@@ -93,6 +91,14 @@ def _non_negative_int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
+def dashscope_segment(sentence: dict, text: str) -> AsrSegment:
+    """DashScope's speaker_id identifies a voice within this recording. Channel 0 is not a speaker."""
+    number = _non_negative_int(sentence.get("speaker_id"))
+    speaker = f"speaker_{number}" if number is not None and number < 10**12 else "未知"
+    return AsrSegment(speaker, text.strip(), _non_negative_int(sentence.get("begin_time")),
+                      _non_negative_int(sentence.get("end_time")))
+
+
 def _parse_sentence_event(payload: object) -> _SentenceEvent | None:
     if not isinstance(payload, dict):
         return None
@@ -112,9 +118,7 @@ def _parse_sentence_event(payload: object) -> _SentenceEvent | None:
     billed_seconds = _non_negative_int(usage.get("duration")) if isinstance(usage, dict) else None
     return _SentenceEvent(
         sentence_id=sentence_id,
-        text=text.strip(),
-        start_ms=_non_negative_int(sentence.get("begin_time")),
-        end_ms=_non_negative_int(sentence.get("end_time")),
+        segment=dashscope_segment(sentence, text),
         is_final=sentence.get("sentence_end") is True,
         billed_seconds=billed_seconds,
     )
@@ -124,10 +128,10 @@ def _record_sentence(state: _TaskState, event: _SentenceEvent) -> None:
     if not event.is_final:
         return
     if event.sentence_id in state.sentences:
-        if state.sentences[event.sentence_id] != (event.text, event.start_ms, event.end_ms):
+        if state.sentences[event.sentence_id] != event.segment:
             raise AsrProviderError("fun_asr_final_sentence_changed", "语音服务修改了已经确定的句子，已保存原文保留，请核对录音。")
         return
-    state.sentences[event.sentence_id] = (event.text, event.start_ms, event.end_ms)
+    state.sentences[event.sentence_id] = event.segment
     if event.billed_seconds is not None:
         state.billed_seconds += event.billed_seconds
 
@@ -326,7 +330,7 @@ def _receive_events(
                     is_new = sentence.is_final and sentence.sentence_id not in state.sentences
                     _record_sentence(state, sentence)
                     if is_new and on_segment:
-                        on_segment(sentence.sentence_id, AsrSegment("未知", sentence.text, sentence.start_ms, sentence.end_ms))
+                        on_segment(sentence.sentence_id, sentence.segment)
             elif event_name == "task-finished":
                 state.finished = True
                 break
@@ -561,13 +565,12 @@ class FunAsrProvider:
                 "fun_asr_empty_result",
                 "语音识别未返回任何最终文本，请检查音频内容或质量后重试。",
             )
-        segments = tuple(
-            AsrSegment(speaker="未知", text=text, start_ms=start_ms, end_ms=end_ms)
-            for _, (text, start_ms, end_ms) in sorted(state.sentences.items())
-        )
+        segments = tuple(segment for _, segment in sorted(state.sentences.items()))
+        speaker_notice = ("说话人编号仅在本次录音内有效。" if any(s.speaker != "未知" for s in segments)
+                          else "当前转写未提供说话人编号。")
         notice = (
             f"真实语音识别结果（{self._model}）：文本由模型自动识别，可能存在错字、漏句或断句偏差，"
-            "必须由医生逐项核对。该接口未返回说话人信息，所有句子说话人为“未知”。"
+            f"请核对原文。{speaker_notice}生成草稿前可整理对话角色。"
         )
         return AsrResult(
             segments=segments,

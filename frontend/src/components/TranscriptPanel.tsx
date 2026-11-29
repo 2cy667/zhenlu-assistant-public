@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { BusyAction, GuidanceItem, SessionDetail } from "../types";
 import { guidanceAnchor, validGuidance } from "../guidance";
 import { ConsultationGuidance } from "./ConsultationGuidance";
+import { SpeakerChip } from "./SpeakerChip";
 import { formatTimestamp } from "../utils";
 import type { Advice, LiveSnapshot, TrackedItem } from "../consultation";
 import type { GuidanceStatus } from "../types";
@@ -54,6 +55,10 @@ export function TranscriptPanel({
   onItemAction,
 }: TranscriptPanelProps) {
   const transcript = workspace.transcript;
+  const dialogue = workspace.dialogue?.transcript_id === transcript?.id ? workspace.dialogue : null;
+  const liveRoles = live?.transcript?.id === transcript?.id && !workspace.confirmed_version
+    ? live?.speaker_roles : undefined;
+  const turns = new Map((dialogue?.turns ?? liveRoles ?? []).map((turn) => [turn.segment_id, turn]));
   const assistant = live?.assistant;
   const current =
     assistant?.current?.transcript_revision === transcript?.revision
@@ -173,6 +178,9 @@ export function TranscriptPanel({
           <span className="revision-chip">{transcript.segments.length} 句</span>
         ) : null}
       </header>
+      {dialogue && dialogue.turns.every((turn) => turn.role === "未知") && (
+        <p className="transcript-notice">本次整理未能确定说话角色，请结合原文和录音核对。</p>
+      )}
       {transcript?.state === "interrupted" && workspace.audio && (
         <button
           className="btn btn-secondary"
@@ -317,7 +325,7 @@ export function TranscriptPanel({
             <p className="transcript-notice">
               手动录入，未经过语音识别；无音频时间定位。
             </p>
-          ) : transcript.notice ? (
+          ) : transcript.notice && !(transcript.state === "final" && transcript.provider.startsWith("fun-asr:")) ? (
             <p className="transcript-notice">{transcript.notice}</p>
           ) : null}
 
@@ -341,12 +349,6 @@ export function TranscriptPanel({
               )
                 ? "verify"
                 : "follow_up";
-              const speakerClass =
-                segment.speaker === "医生"
-                  ? "doctor"
-                  : segment.speaker === "患者"
-                    ? "patient"
-                    : "unknown";
               return (
                 <article
                   key={segment.id}
@@ -355,9 +357,7 @@ export function TranscriptPanel({
                   data-highlighted={highlighted ? "true" : "false"}
                 >
                   <div className="segment-side">
-                    <span className={`speaker-chip ${speakerClass}`}>
-                      {segment.speaker || "未区分说话人"}
-                    </span>
+                    <SpeakerChip speaker={liveRoles ? undefined : segment.speaker} turn={turns.get(segment.id)} />
                     {segment.start_ms != null && segment.end_ms != null ? (
                       <span className="segment-time">
                         {formatTimestamp(segment.start_ms)}–

@@ -46,13 +46,17 @@ class Database:
                 connection.execute(text("ALTER TABLE transcripts ADD COLUMN revision INTEGER NOT NULL DEFAULT 1"))
             if "state" not in columns:
                 connection.execute(text("ALTER TABLE transcripts ADD COLUMN state VARCHAR(20) NOT NULL DEFAULT 'final'"))
+            if "live_role" not in {c["name"] for c in inspect(connection).get_columns("transcript_segments")}:
+                connection.execute(text("ALTER TABLE transcript_segments ADD COLUMN live_role JSON"))
+            if "roles_pending_since" not in {c["name"] for c in inspect(connection).get_columns("advisor_states")}:
+                connection.execute(text("ALTER TABLE advisor_states ADD COLUMN roles_pending_since TIMESTAMP"))
         columns = inspect(self.engine).get_columns("audio_files")
         if not any(c["name"] == "sha256" for c in columns):
             with self.engine.begin() as connection:
                 connection.execute(text("ALTER TABLE audio_files ADD COLUMN sha256 VARCHAR(64)"))
         with self.engine.begin() as connection:
             connection.execute(text("CREATE TABLE IF NOT EXISTS schema_migrations (version VARCHAR(80) PRIMARY KEY, applied_at VARCHAR(40) NOT NULL)"))
-            for version in ("20261116_live_assistant", "20261124_follow_up"):
+            for version in ("20261116_live_assistant", "20261124_follow_up", "live_speaker_roles_v1", "live_role_queue_v1"):
                 if not connection.execute(text("SELECT version FROM schema_migrations WHERE version=:version"), {"version": version}).first():
                     connection.execute(text("INSERT INTO schema_migrations (version, applied_at) VALUES (:version, :at)"), {"version": version, "at": datetime.now(UTC).isoformat()})
 
@@ -64,6 +68,10 @@ class Database:
         missing = not {"processing_jobs", "assistant_turns", "structured_dialogues", "schema_migrations", "transcript_batches", "advisor_states", "advisor_runs"}.issubset(tables)
         missing |= not {"patients", "consultation_items", "consultation_item_actions", "creation_requests"}.issubset(tables)
         missing |= "patient_id" not in {c["name"] for c in inspector.get_columns("consultation_sessions")}
+        if "transcript_segments" in tables:
+            missing |= "live_role" not in {c["name"] for c in inspector.get_columns("transcript_segments")}
+        if "advisor_states" in tables:
+            missing |= "roles_pending_since" not in {c["name"] for c in inspector.get_columns("advisor_states")}
         if "transcripts" in tables:
             missing |= not {"revision", "state"}.issubset({c["name"] for c in inspector.get_columns("transcripts")})
             missing |= any(c["name"] == "audio_file_id" and not c["nullable"] for c in inspector.get_columns("transcripts"))

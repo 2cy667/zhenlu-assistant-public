@@ -13,7 +13,7 @@ from app.services.session_service import ensure_editable, get_session_or_404
 
 
 def transcript_document(session) -> TranscriptDocument:
-    roles = {t["segment_id"]: t for t in session.dialogue.turns} if session.dialogue else {}
+    roles = {t["segment_id"]: t for t in session.dialogue.role_turns} if session.dialogue else {}
     return TranscriptDocument(session.transcript.id, tuple(
         TranscriptSegmentData(
             id=s.id, seq=s.seq, speaker=s.speaker, text=s.text, start_ms=s.start_ms, end_ms=s.end_ms,

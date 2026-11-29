@@ -43,6 +43,7 @@ def test_upgrade_has_consistent_backup_and_idempotent_schema(settings):
     path = Path(settings.database_url.removeprefix("sqlite:///"))
     with sqlite3.connect(path) as db:
         db.execute("ALTER TABLE audio_files DROP COLUMN sha256")
+        db.execute("ALTER TABLE transcript_segments DROP COLUMN live_role")
         db.execute("DROP TABLE schema_migrations")
         db.execute("""CREATE TABLE old_sessions (
             id VARCHAR(32) PRIMARY KEY, patient_name VARCHAR(80) NOT NULL, patient_ref VARCHAR(120),
@@ -64,12 +65,14 @@ def test_upgrade_has_consistent_backup_and_idempotent_schema(settings):
         assert after["patient_id"] is None
         assert client.get(f"/api/sessions/{sid}/follow-up-summary").json()["previous_record"] is None
         assert after["transcript"] == before["transcript"]
+        assert client.get(f"/api/sessions/{sid}/live/snapshot").json()["speaker_roles"] == []
         assert after["latest_record"] == before["latest_record"]
     backups = list((path.parent / "backups").glob("*.sqlite3"))
     assert len(backups) == 1
     with sqlite3.connect(backups[0]) as backup:
         assert backup.execute("SELECT patient_name FROM consultation_sessions WHERE id=?", (sid,)).fetchone()[0] == "虚构迁移病例"
         assert "sha256" not in [r[1] for r in backup.execute("PRAGMA table_info(audio_files)")]
+        assert "live_role" not in [r[1] for r in backup.execute("PRAGMA table_info(transcript_segments)")]
         assert "revision" not in [r[1] for r in backup.execute("PRAGMA table_info(transcripts)")]
         assert backup.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     with TestClient(create_app(settings)) as client:

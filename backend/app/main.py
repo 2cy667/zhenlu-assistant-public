@@ -19,6 +19,7 @@ from app.providers.dialogue import build_dialogue_provider
 from app.providers.clinical_advisor import build_clinical_advisor
 from app.routers import assistant, audio, dialogue, drafts, follow_up, jobs, live_assistant, records, sessions, transcripts
 from app.services.live_assistant import ClinicalAdvisorWorker
+from app.services.live_roles import LiveRoleWorker
 from app.services.advice_state import recover_advisor_runs
 from app.services.job_state import recover_expired, recover_legacy_states
 from app.services.jobs import JobWorker
@@ -56,6 +57,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         advisor_worker = ClinicalAdvisorWorker(app) if settings.live_assistant_enabled and settings.job_worker_enabled else None
         if advisor_worker:
             advisor_worker.start()
+        role_worker = LiveRoleWorker(app) if advisor_worker and settings.dialogue_provider == "qwen" else None
+        if role_worker:
+            role_worker.start()
         logger.info(
             "诊录助手启动：ASR=%s，草稿=%s，数据库=%s",
             app.state.asr_provider.name,
@@ -65,6 +69,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            if role_worker:
+                role_worker.stop()
             if advisor_worker:
                 advisor_worker.stop()
             if worker:

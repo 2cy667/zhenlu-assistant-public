@@ -3,6 +3,7 @@ import { request } from "./api";
 import { assertAuthenticated } from "./auth";
 import type {
   ConfirmedField,
+  DialogueTurn,
   GuidanceStatus,
   SessionDetail,
   Transcript,
@@ -48,6 +49,8 @@ interface AdviceRun {
 }
 export interface LiveSnapshot {
   transcript: Transcript | null;
+  speaker_roles?: (DialogueTurn & { source_segment_ids: string[]; transcript_revision: number })[];
+  speaker_role_status?: "idle" | "pending" | "needs_analysis";
   items: TrackedItem[];
   assistant: {
     current: AdviceRun | null;

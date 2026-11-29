@@ -390,7 +390,7 @@ export function Workspace({
                     ? "暂停会诊助手"
                     : "启用会诊助手"}
                 </button>
-                {live.snapshot.assistant.error && (
+                {(live.snapshot.assistant.error || live.snapshot.speaker_role_status === "needs_analysis") && (
                   <button
                     className="text-btn"
                     disabled={!live.fresh || itemBusy || deviceDisconnected}
@@ -410,7 +410,7 @@ export function Workspace({
                       }
                     }}
                   >
-                    重新分析
+                    {live.snapshot.speaker_role_status === "needs_analysis" ? "补全说话角色" : "重新分析"}
                   </button>
                 )}
               </div>

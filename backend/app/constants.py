@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Literal, get_args
+
+
+ClinicalRole = Literal["医生", "患者"]
+CLINICAL_ROLES = get_args(ClinicalRole)
 
 
 class SessionStatus(StrEnum):

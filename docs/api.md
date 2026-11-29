@@ -133,7 +133,7 @@
     {
       "id": "…",
       "seq": 0,
-      "speaker": "医生",
+      "speaker": "未知",
       "text": "您好，请坐。今天主要是哪里不舒服？",
       "start_ms": 300,
       "end_ms": 5127
@@ -310,11 +310,13 @@ curl -X POST "http://127.0.0.1:8000/api/sessions/{session_id}/audio" \
 
 #### `POST /sessions/{session_id}/transcript`
 
-调用 Fun-ASR 转写当前音频，同步接口返回 `SessionDetail`。
+调用配置的语音服务转写当前音频，同步接口返回 `SessionDetail`。
 
 - 前置条件：会话已有音频，且尚无转写或上次音频转写已中断。
 - `ZHENLU_ASR_PROVIDER=fun-asr` 时，后端通过 WebSocket 将当前音频分片发送至 Fun-ASR 实时接口，仅保留 `sentence_end=true` 的最终句子，并使用接口返回的 `begin_time`/`end_time` 作为毫秒时间戳。
-- Fun-ASR 实时结果标记 `transcript.is_mock=false`，`provider` 为 `fun-asr:<model>`；该接口未返回说话人信息，所有句子 `speaker` 为 `未知`。
+- 默认实时模型没有声学分离能力。若上游句子带有整数 `speaker_id`，增量和最终转录均返回同一个 `segments[].speaker`（如 `speaker_0`）。缺失时返回 `未知`。
+- 上传不超过 5 分钟的单声道录音时，可在 `backend/.env` 设置 `ZHENLU_ASR_PROVIDER=qwen-audio-asr`、`ZHENLU_FUN_ASR_WORKSPACE=<北京业务空间 ID>` 和该空间的 `ZHENLU_FUN_ASR_API_KEY`，重启后端再转写。后端将整段录音直接发给百炼，启用 `speaker_diarization_enabled`，完成后返回各句文本、时间和本次录音内的匿名编号。此模式按百炼模型计费。[模型接口与响应](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-http-api)
+- 转录完成且尚未生成草稿时，调用 `POST /api/sessions/{id}/dialogue` 整理临床角色。按 `turns[].segment_id` 与原句 `id` 对应读取 `role`、`role_basis` 和 `source_segment_ids`。例如一条原句的 `speaker` 可为 `speaker_0`，其整理结果可为 `role="医生", role_basis="inferred"`。置信依据不足时保留未知。后续读取 `GET /api/sessions/{id}` 的 `dialogue.turns` 即可，无需再次调用模型。
 - Fun-ASR 的 WAV 输入必须为单声道 16-bit PCM；非 WAV 格式使用配置的采样率，必须与实际音频一致。当前支持 `wav`、`mp3`、`aac`、`amr`、`opus`、`speex`；上传允许的 `ogg`、`webm`、`flac`、`m4a` 会返回 `502 fun_asr_unsupported_format`，需要先转码。
 - 本接口保持同步兼容；也可提交 transcribe 后台任务。Fun-ASR 仍按约 100 ms 分片发送音频，后台执行不改变传输耗时。
 - 若提供方抛错，会话状态变为 `failed`、`error_message` 给出提示，接口返回 `502`；再次调用可重试。
@@ -478,10 +480,10 @@ awaiting_audio → audio_ready → transcribed → draft_ready → confirmed
 ```
 
 - 每批 1–50 句，`seq` 从 0 开始，连续递增；一批成功追加后转录 `revision` 加 1。音频 ASR 使用上游句号 ID，序号可能不从 0 开始或不连续，客户端不要用它作为数组下标。
-- 单句最多 4000 字符；整份外部/增量 ASR 转录最多 2000 句或 100000 字符。时间戳同时提供或同时为空，结束时间大于开始时间；speaker 未知时保持 `未知`，不能把匿名声纹当作医患角色。
+- 单句最多 4000 字符；整份外部/增量 ASR 转录最多 2000 句或 100000 字符。时间戳同时提供或同时为空，结束时间大于开始时间。外部识别端可提交整数 `speaker_id`（例如 0）或现有字符串 `speaker`。编号 0 在转录响应和实时快照里均显示为 `speaker_0`。缺少标签时返回 `未知`。两种字段同时给出不同标签时返回 422。
 - 相同 `request_id` 和相同内容的重放不重复保存，即使转录已结束也可重放；返回的是最新完整转录。相同编号用于不同内容返回 `409 idempotency_conflict`。
 - 新批次的版本过期返回 `409 transcript_revision_conflict`；序号不连续返回 `409 segment_sequence_conflict`；结束后新写入返回 `409 transcript_closed`。
-- 空转录不能结束。成功结束的重放接受结束前或结束后的版本。转录完成前禁止整理角色或生成正式草稿。
+- 空转录不能结束。成功结束的重放接受结束前或结束后的版本。整份对话的角色整理和正式草稿需等待转录完成，会中的暂定角色见 7.3 节。
 - 外部转录及待分析队列跨重启保留，可用原批次编号重放。音频转写任务被中断时保留最终句子并标记 `interrupted`，按 3.4 节重试。
 
 ### 7.2 临床建议与控制
@@ -539,10 +541,20 @@ awaiting_audio → audio_ready → transcribed → draft_ready → confirmed
 
 `GET /sessions/{id}/live/events` 返回 `text/event-stream`。初次连接立即发送完整快照，此后约每秒检查变化，变化时发送 `snapshot` 事件；无变化约每 15 秒发心跳注释。每次读取使用短数据库会话，不在等待模型或 SSE 连接期间持有事务。
 
+`speaker_roles` 按 `segment_id` 关联同一快照的原句。明确注明角色的句子可立即返回 `role_basis=explicit`。开启实时助手、后台任务和 `ZHENLU_DIALOGUE_PROVIDER=qwen` 后，独立任务按顺序处理未评估的句子，每批最多 8 句目标，附前后各最多 2 句的上下文。积压时自动续批，新内容到达后可复核近期判断。角色任务的模型调用单独计入 `/usage` 的普通任务用量，可在 `/jobs` 按 `operation=live_roles` 识别。角色判断和临床建议可分别成功或失败。
+
+快照中的 `speaker_role_status` 为 `pending` 时表示待处理或处理中，`idle` 表示空闲，`needs_analysis` 表示存在等待重试或首次补判的句子。工作台的「补全说话角色」通过 `POST /sessions/{id}/assistant/advice/refresh` 唤醒队列；相同版本已有成功临床建议时只需补判角色。根据本次原文推断的结果标记为 `inferred`，附依据及分析时的转录版本。例如：
+
+```json
+{"segment_id":"s2","role":"患者","role_basis":"inferred","content_kind":"speech","source_segment_ids":["s1","s2"],"transcript_revision":3}
+```
+
+工作台仅显示「医生」「患者」两种角色，`transcript.segments[].speaker` 保留上游原始标签。家属发言、混合发言或依据不足的句子在 `speaker_roles` 中没有对应项；工作台用「待确认」表示尚无归属。快照可能只更新角色而转录版本相同，收到时应整体替换。后续上下文可修正或撤回先前判断。正式整理后使用会话详情的 `dialogue.turns`，其中 `role="未知"` 表示未归属。读取旧会话时，原有的家属角色按未归属返回。
+
 ```javascript
 const feed = new EventSource(`/api/sessions/${sessionId}/live/events`);
 feed.addEventListener('snapshot', event => {
-  const { transcript, assistant } = JSON.parse(event.data);
+  const { transcript, speaker_roles, assistant } = JSON.parse(event.data);
   // 用整份快照替换本地内容。current 与 previous 分开展示，并标明版本。
 });
 // 页面离开时：feed.close();
@@ -597,7 +609,7 @@ Invoke-RestMethod "$baseUri/sessions/$sid/usage" | ConvertTo-Json -Depth 8
 | GET /sessions/{id}/items | 无请求体 | 200，items 数组。含本次可见的自动事项、医生建立或已处理的事项及从已确认就诊带入的随访 |
 | POST /sessions/{id}/items | request_id、title、actor 必填，carry_forward 默认 false | 201，事项及 actions；同一会话相同请求重放返回同一事项最新状态 |
 | PATCH /sessions/{id}/items/{item_id} | expected_revision、actor、status 必填，result 和 carry_forward 可选 | 200，事项及完整操作轨迹；遗漏 result 时保留旧值，提交空字符串可清空 |
-| GET /sessions/{id}/live/snapshot | 无请求体 | 200，transcript、assistant 和 items，结构与 SSE snapshot 事件相同 |
+| GET /sessions/{id}/live/snapshot | 无请求体 | 200，transcript、speaker_roles、assistant 和 items，结构与 SSE snapshot 事件相同 |
 
 **复诊的时间范围。** previous_record 是同一患者在本次会话创建前已确认的最近一次就诊，包含 session_id、record_id、version、visit_started_at、confirmed_at 和带原文来源的五字段。草稿及其他患者记录不参与。comparisons 逐字段对照历史和已保存的本次草稿。awaiting_draft 表示等待本次草稿，not_mentioned 表示本次未提及，same_text 和 different_text 只比较文本；病情好转或恶化须由医生判断。编辑或确认本次草稿后重新读取摘要。
 
@@ -616,4 +628,4 @@ Invoke-RestMethod "$baseUri/sessions/$sid/usage" | ConvertTo-Json -Depth 8
 1. **初诊。** POST /patients 提交 `{"patient_name":"虚构患者甲","patient_ref":"TEST-001"}` 得到 P。POST /sessions 提交 `{"patient_id":"P"}` 得到 A。读取 A 的 follow-up-summary，预期 previous_record 为 null，comparisons、pending_items 均为空数组。在 A 的 items 提交 `{"request_id":"first-follow-1","title":"下次核对复查结果","actor":"医生甲","carry_forward":true}` 得到 I。按第 3 节完成录入、生成及确认。
 2. **复诊。** 使用 P 再创建会话 B。读取 B 的 follow-up-summary，可见 A 的确认版本及 I。在 B 的 items/I 提交 PATCH `{"expected_revision":1,"actor":"医生乙","status":"resolved","result":"已核对复查结果"}`。再次查询，I 从 pending_items 移出，B 的 items 仍保留原始会话及两次操作。
 3. **历史与本次说法冲突。** 测试资料中 A 的用药史记有曾用某药，B 按第 7 节追加“患者：我已停用之前的药”。核对类建议若引用该历史字段，sources 指向 B 的原句，history_sources 指向 A 的 medication_history。医生处理建议时使用 item_id 和事项实际 revision。过期 PATCH 返回 409，旧病历原文和本次草稿不会被该动作改写。模型是否识别差异需单独评测。
-4. **断线重连。** 前端订阅 B 的 live/events 并监听 snapshot。断开连接期间从另一客户端标记事项，重新订阅后用首个快照整体替换本地 transcript、assistant 和 items。GET live/snapshot 可用于无 SSE 的联调，返回相同数据结构，无需恢复旧事件游标。
+4. **断线重连。** 前端订阅 B 的 live/events 并监听 snapshot。断开连接期间从另一客户端标记事项，重新订阅后用首个快照整体替换本地 transcript、speaker_roles、assistant 和 items。GET live/snapshot 可用于无 SSE 的联调，返回相同数据结构，无需恢复旧事件游标。

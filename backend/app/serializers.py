@@ -209,4 +209,4 @@ def session_detail_dict(session: ConsultationSession) -> dict[str, Any]:
 
 def dialogue_dict(dialogue: StructuredDialogue) -> dict:
     return {"id": dialogue.id, "transcript_id": dialogue.transcript_id, "provider": dialogue.provider,
-            "is_mock": dialogue.is_mock, "turns": dialogue.turns, "notice": dialogue.notice, "created_at": iso_utc(dialogue.created_at)}
+            "is_mock": dialogue.is_mock, "turns": dialogue.role_turns, "notice": dialogue.notice, "created_at": iso_utc(dialogue.created_at)}

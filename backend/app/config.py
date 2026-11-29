@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     database_url: str = f"sqlite:///{(PROJECT_ROOT / 'backend' / 'data' / 'zhenlu.db').as_posix()}"
     upload_dir: Path = PROJECT_ROOT / "backend" / "data" / "uploads"
     max_audio_mb: int = 50
-    asr_provider: Literal["fun-asr"] = "fun-asr"
+    asr_provider: Literal["fun-asr", "qwen-audio-asr"] = "fun-asr"
     draft_provider: Literal["qwen"] = "qwen"
     fun_asr_base_url: str = "wss://dashscope.aliyuncs.com/api-ws/v1/inference"
     fun_asr_model: str = "fun-asr-realtime-2026-02-28"
@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     live_assistant_debounce_seconds: float = Field(default=2.0, ge=0, le=30)
     live_assistant_min_interval_seconds: float = Field(default=10.0, ge=0, le=120)
     live_assistant_max_runs_per_session: int = Field(default=60, ge=1, le=1000)
-    dialogue_provider: str = "rules"
+    dialogue_provider: str = "qwen"
     job_worker_enabled: bool = True
     job_poll_interval_seconds: float = Field(default=0.5, ge=0.05, le=30)
     job_lease_seconds: int = Field(default=600, ge=30, le=7200)

@@ -9,9 +9,11 @@ from threading import Event, Thread
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
+from app.constants import CLINICAL_ROLES
 from app.errors import ApiError
-from app.models import AdvisorRun, AdvisorState, ConsultationItem, ConsultationSession, new_id, utcnow
+from app.models import AdvisorRun, AdvisorState, ConsultationItem, ConsultationSession, ProcessingJob, new_id, utcnow
 from app.providers.clinical_advisor import validate_advice
+from app.providers.dialogue import explicit_role
 from app.providers.qwen_client import DraftProviderError
 from app.serializers import iso_utc, segment_dict
 from app.services.advice_state import lock_session, queue_advice, recover_advisor_runs
@@ -20,6 +22,25 @@ from app.services.follow_up import historical_fields, scoped_items
 
 logger = logging.getLogger(__name__)
 NOTICE = "供医生评估的辅助思路，需结合完整病史、查体及检查判断。原文引用支持病例线索，不代表诊断成立或已检索医学指南。"
+
+
+def live_speaker_roles(session: ConsultationSession, *, show_inferred: bool) -> list[dict]:
+    transcript = session.transcript
+    if not transcript or session.dialogue or session.confirmed_version:
+        return []
+    roles = []
+    for segment in transcript.segments:
+        role = explicit_role(segment.speaker, segment.text)
+        if role is None:
+            continue
+        if role != "未知":
+            roles.append({"segment_id": segment.id, "role": role, "role_basis": "explicit",
+                          "source_segment_ids": [segment.id], "content_kind": "speech",
+                          "transcript_revision": transcript.revision})
+        elif (show_inferred and transcript.state != "interrupted" and segment.live_role
+              and segment.live_role.get("role") in CLINICAL_ROLES):
+            roles.append(segment.live_role)
+    return roles
 
 
 def advice_context(db: Session, session: ConsultationSession) -> dict:
@@ -102,11 +123,18 @@ def control_advisor(db: Session, session_id: str, *, enabled: bool | None = None
         state.enabled = enabled
     if not state.enabled:
         state.pending_since = None
+        state.roles_pending_since = None
+        db.execute(update(ProcessingJob).where(
+            ProcessingJob.session_id == session_id, ProcessingJob.operation == "live_roles",
+            ProcessingJob.status == "running",
+        ).values(status="cancelled", finished_at=utcnow()))
         if state.active_run_id:
             run = db.get(AdvisorRun, state.active_run_id)
             run.status, run.finished_at = "cancelled", utcnow()
             state.active_run_id, state.lease_expires_at = None, None
     elif not session.confirmed_version and session.transcript and session.transcript.segments:
+        if not session.dialogue and state.roles_pending_since is None:
+            state.roles_pending_since = utcnow()
         latest = db.get(AdvisorRun, state.latest_run_id) if state.latest_run_id else None
         active = db.get(AdvisorRun, state.active_run_id) if state.active_run_id else None
         already_running = active and active.transcript_revision == session.transcript.revision
@@ -233,8 +261,9 @@ def execute_advice(app, run_id: str, context: dict) -> None:
         state.active_run_id, state.lease_expires_at = None, None
         run.finished_at = now
         t = session.transcript
-        fresh = bool(state.enabled and not session.confirmed_version and t and t.state != "interrupted"
-                     and t.id == run.transcript_id and t.revision == run.transcript_revision)
+        same_transcript = bool(state.enabled and not session.confirmed_version and t and t.state != "interrupted"
+                               and t.id == run.transcript_id)
+        fresh = same_transcript and t.revision == run.transcript_revision
         if error:
             run.status, run.error_code, run.error_message = "failed", error.code, error.message
             state.error_code, state.error_message = error.code, error.message

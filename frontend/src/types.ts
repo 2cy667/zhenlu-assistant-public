@@ -120,12 +120,20 @@ export interface SessionSummary {
 }
 
 export interface SessionDetail extends SessionSummary {
+  dialogue?: { transcript_id: string; turns: DialogueTurn[] } | null;
   realtime?: RealtimeState | null;
   error_message: string | null;
   audio: AudioInfo | null;
   transcript: Transcript | null;
   draft: Draft | null;
   latest_record: ConfirmedRecord | null;
+}
+
+export interface DialogueTurn {
+  segment_id: string;
+  role: "医生" | "患者" | "未知";
+  role_basis: "explicit" | "inferred" | "unknown";
+  content_kind: "speech" | "annotation";
 }
 
 export interface AudioSourceRange {
