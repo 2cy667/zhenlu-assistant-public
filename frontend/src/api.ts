@@ -11,7 +11,7 @@ export class ApiRequestError extends Error {
   status: number;
   code: string;
 
-  constructor(message: string, status: number, code = "request_failed") {
+  constructor(message: string, status: number, code = "request_failed", readonly jobStatus?: string) {
     super(message);
     this.name = "ApiRequestError";
     this.status = status;
@@ -20,6 +20,7 @@ export class ApiRequestError extends Error {
 }
 
 interface ErrorBody {
+  job_status?: string;
   code?: string;
   message?: string;
   detail?: unknown;
@@ -36,7 +37,7 @@ async function parseError(response: Response): Promise<ApiRequestError> {
     (typeof body?.message === "string" && body.message) ||
     (typeof body?.detail === "string" && body.detail) ||
     `请求失败（HTTP ${response.status}）。`;
-  return new ApiRequestError(message, response.status, body?.code);
+  return new ApiRequestError(message, response.status, body?.code, body?.job_status);
 }
 
 export async function request<T>(

@@ -629,3 +629,30 @@ Invoke-RestMethod "$baseUri/sessions/$sid/usage" | ConvertTo-Json -Depth 8
 2. **复诊。** 使用 P 再创建会话 B。读取 B 的 follow-up-summary，可见 A 的确认版本及 I。在 B 的 items/I 提交 PATCH `{"expected_revision":1,"actor":"医生乙","status":"resolved","result":"已核对复查结果"}`。再次查询，I 从 pending_items 移出，B 的 items 仍保留原始会话及两次操作。
 3. **历史与本次说法冲突。** 测试资料中 A 的用药史记有曾用某药，B 按第 7 节追加“患者：我已停用之前的药”。核对类建议若引用该历史字段，sources 指向 B 的原句，history_sources 指向 A 的 medication_history。医生处理建议时使用 item_id 和事项实际 revision。过期 PATCH 返回 409，旧病历原文和本次草稿不会被该动作改写。模型是否识别差异需单独评测。
 4. **断线重连。** 前端订阅 B 的 live/events 并监听 snapshot。断开连接期间从另一客户端标记事项，重新订阅后用首个快照整体替换本地 transcript、speaker_roles、assistant 和 items。GET live/snapshot 可用于无 SSE 的联调，返回相同数据结构，无需恢复旧事件游标。
+
+
+<a id="workbench-chat-api"></a>
+## 9. 审核工作台 AI 问答与实时入口（2026-11-29）
+
+下表为当前已实现并在本版前端调用的接口，路径均以 `/api` 开头。
+
+| 方法 | 路径 | 页面用途 |
+| --- | --- | --- |
+| POST | `/patients` | 新建患者档案；已有档案直接复用 |
+| POST | `/sessions` | 建立问诊，携带 `patient_id` 和 `Idempotency-Key` |
+| POST | `/sessions/{id}/transcript/stream` | 开启外部最终文字接收；返回 Transcript，不是 SessionDetail |
+| POST | `/sessions/{id}/transcript/stream/segments` | 由外部识别端追加文字，网页不虚构识别结果 |
+| GET | `/sessions/{id}/live/events` | 监听 `snapshot` 事件，更新转写与主动提醒 |
+| GET | `/sessions/{id}/live/snapshot` | SSE 断线后的完整快照回退 |
+| POST | `/sessions/{id}/transcript/stream/complete` | 按当前 `expected_revision` 结束转写，然后重新读会话详情 |
+| GET | `/sessions/{id}/assistant/questions?limit=50&offset=0` | 读取问答历史，后端按创建时间倒序，前端反转展示 |
+| POST | `/sessions/{id}/assistant/questions` | 同步查询当前记录，正文 `{"question":"当前记录中的过敏信息是什么？"}` |
+| GET | `/sessions/{id}/assistant/questions/{turn_id}` | 查看单条历史回答 |
+
+问答 POST 的问题不能为空，最多 2000 字符；请求头沿用认证与 CSRF，另带 `Idempotency-Key`。成功返回 `id/session_id/question/status/answers/context_version/provider/is_mock/created_at/notice`。状态为 `answered / insufficient / out_of_scope`，后两种返回空 answers，直接显示 notice，不能伪造回答。每条答案包含纯文本 `text` 和 `sources`；来源为 `kind=segment` 时包含 `segment_id/text`，为 `kind=field` 时包含 `field_key/label/value/origin`。前端用实际段落 ID 定位原句，字段来源打开病历抽屉。
+
+`context_version` 包含转录 ID、revision、state、record_kind（transcript/draft/confirmed）、draft_revision、confirmed_version 等；这是一条回答引用的保存版本，后续记录变化不会改写历史答案。回答期间原文或病历变化时，后端拒绝保存过时答案并返回 409 `assistant_context_changed` 或 `job_input_changed`；页面保留问题，不自动反复收费重试。`operation_in_progress` 表示任务仍在执行，重试相同问题保留幂等键。后端已记录失败或中断的问答任务会在错误正文中返回 `job_status`（`failed` 或 `interrupted`）。医生再次提交时使用新幂等键；网络超时、网关错误等结果未知的请求沿用原键。问答依据包含说话人整理结果时，`context_version.dialogue_id` 标识该版本。已确认记录允许只读问答。现有问答接口没有多轮对话上下文参数，每条问题均独立查询本次记录。
+
+实时入口已实现，但接收的是**外部识别后的最终文字**。不能把 `transcript/stream` 理解为浏览器麦克风录音、音频 WebSocket 或 ESP32 原始片段上传接口。设备需绑定会话 ID，遵守第 7 节的连续 seq、request_id 幂等及版本冲突规则；结束前应停止采集并确认最后批次已提交。可选 `/sessions/realtime` 网关仍为提案。
+
+病历抽屉继续调用原有 draft / regenerate / confirm / record 接口；收起后不卸载编辑器，不丢失输入，不把 AI 问答自动写回病历。转录未 final 时禁用生成，保留医生修改、版本冲突保护和确认只读规则。

@@ -48,8 +48,8 @@ function DraftEmpty({
       <div className="empty-panel draft-empty">
         {workspace.transcript ? (
           <>
-            <h3>问诊内容已就绪</h3>
-            <p>生成时会将问诊文字发送到已配置的模型服务。</p>
+            <h3>{workspace.transcript.state === "streaming" ? "正在接收问诊内容" : workspace.transcript.state === "interrupted" ? "转写尚未完成" : "问诊内容已就绪"}</h3>
+            <p>{workspace.transcript.state === "streaming" ? "请先等待最后一句到达，再结束转写，即可生成病历草稿。" : workspace.transcript.state === "interrupted" ? "请恢复转写并完成接收后再生成草稿。" : "生成时会将问诊文字发送到已配置的模型服务。"}</p>
             <button
               type="button"
               className="btn btn-primary"
@@ -272,6 +272,8 @@ function DraftEditor({
               <div className="field-head">
                 <div className="field-title-row">
                   <label
+                    id={`draft-label-${field.key}`}
+                    tabIndex={-1}
                     className="field-label"
                     htmlFor={`draft-field-${field.key}`}
                   >

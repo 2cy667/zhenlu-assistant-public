@@ -30,7 +30,7 @@ export function NewConsultation({
   onBusyChange: (v: boolean) => void;
 }) {
   const [mode, setMode] = useState<"text" | "audio" | "stream" | "device">(
-      initialMode,
+      initialMode === "audio" ? "stream" : initialMode,
     ),
     [patient, setPatient] = useState(""),
     [reference, setReference] = useState(""),
@@ -165,8 +165,8 @@ export function NewConsultation({
           {(
             [
               "text",
-              "audio",
               "stream",
+              "audio",
               ...(deviceGateway ? ["device" as const] : []),
             ] as const
           ).map((m) => (
@@ -181,7 +181,7 @@ export function NewConsultation({
                 {
                   text: "文字输入",
                   audio: "上传录音",
-                  stream: "外部实时转录",
+                  stream: "实时语音转写",
                   device: "设备分段采音",
                 }[m]
               }
@@ -248,8 +248,7 @@ export function NewConsultation({
               </p>
             ) : mode === "stream" ? (
               <p>
-                由外部识别端向本次会话发送最终句子。进入工作台后可查看会话
-                ID，并在接收完成后生成草稿。
+                进入后自动开启实时接收。采集端完成识别后，问诊文字会逐句显示；接收结束后可打开病历草稿进行审核。
               </p>
             ) : (
               <div className="realtime-intake">
@@ -312,7 +311,7 @@ export function NewConsultation({
           <br />
           确认才是定稿。
         </h2>
-        <p>原文、病历和来源并排展示，支持逐项核对与原音回听。</p>
+        <p>原文与 AI 问答并排展示，病历按需打开，支持逐项核对与原音回听。</p>
         <ol>
           <li>文字与音频均可开始</li>
           <li>医生修改优先保留</li>

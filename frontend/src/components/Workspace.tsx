@@ -1,3 +1,5 @@
+import { AssistantChat } from "./AssistantChat";
+import { LiveTranscriptControl } from "./LiveTranscriptControl";
 import { RealtimeStatus } from "./RealtimeStatus";
 import { Modal } from "./Modal";
 import { RealtimeAudio } from "./RealtimeAudio";
@@ -29,7 +31,6 @@ import { errorMessage, statusTone } from "../utils";
 import { AudioPanel } from "./AudioPanel";
 import { DraftPanel } from "./DraftPanel";
 import { SourcePanel } from "./SourcePanel";
-import { StatusStepper } from "./StatusStepper";
 import { TranscriptPanel } from "./TranscriptPanel";
 import type { ToastTone } from "./Toasts";
 
@@ -67,11 +68,14 @@ export function Workspace({
     transcript === saved.transcript ? saved : { ...saved, transcript };
   const [itemBusy, setItemBusy] = useState(false);
   const [draftDirty, setDraftDirty] = useState(false);
+  const [chatDirty, setChatDirty] = useState(false);
+  const [chatBusy, setChatBusy] = useState(false);
+  const [draftView, setDraftView] = useState<{ field?: string } | null>(null);
   const [manualDirty, setManualDirty] = useState(false);
   const [followUpDirty, setFollowUpDirty] = useState(false);
   useEffect(
-    () => onDirtyChange(draftDirty || manualDirty || followUpDirty),
-    [draftDirty, manualDirty, followUpDirty, onDirtyChange],
+    () => onDirtyChange(draftDirty || manualDirty || followUpDirty || chatDirty),
+    [draftDirty, manualDirty, followUpDirty, chatDirty, onDirtyChange],
   );
   const itemWriting = useRef(false);
   async function actOnItem(
@@ -110,6 +114,7 @@ export function Workspace({
   const [guidanceSources, setGuidanceSources] = useState<string[] | null>(null);
   const actionRunning = useRef(false);
   const [busy, setBusy] = useState<BusyAction>(null);
+  useEffect(() => onBusyChange(busy !== null || chatBusy), [busy, chatBusy, onBusyChange]);
   const [actionError, setActionError] = useState<string | null>(null);
   const [selectedFieldKey, setSelectedFieldKey] = useState<string | null>(null);
   const [sourceFocusToken, setSourceFocusToken] = useState(0);
@@ -140,7 +145,7 @@ export function Workspace({
     task: () => Promise<SessionDetail>,
     successMessage: string | ((next: SessionDetail) => string),
   ): Promise<boolean> {
-    if (actionRunning.current) return false;
+    if (actionRunning.current || chatBusy) return false;
     if (
       workspace.realtime &&
       action !== "save" &&
@@ -158,7 +163,6 @@ export function Workspace({
       return false;
     }
     actionRunning.current = true;
-    onBusyChange(true);
     setBusy(action);
     setActionError(null);
     try {
@@ -179,7 +183,6 @@ export function Workspace({
     } finally {
       setBusy(null);
       actionRunning.current = false;
-      onBusyChange(false);
     }
   }
 
@@ -216,7 +219,7 @@ export function Workspace({
   }
 
   function finishStream() {
-    void runAction(
+    return runAction(
       "transcribe",
       async () => {
         await write(
@@ -228,6 +231,19 @@ export function Workspace({
       },
       "外部转录已结束，可以生成病历草稿。",
     );
+  }
+
+  function beginStream() {
+    return runAction("transcribe", async () => {
+      await request(sessionPath(workspace.id) + "/transcript/stream", { method: "POST" });
+      live.refresh();
+      return getSession(workspace.id);
+    }, "实时转写已开启，等待采集端发送识别结果。");
+  }
+
+  function openDraft(field?: string) {
+    if (field) setSelectedFieldKey(field);
+    setDraftView({ field });
   }
 
   async function handleSave(
@@ -282,9 +298,15 @@ export function Workspace({
     guidanceSources ??
     (sourceOpen ? (sourceField?.sources.map((source) => source.id) ?? []) : []);
 
+  function locateSentences(ids: string[]) {
+    setGuidanceSources(ids);
+    setSourceFocusToken(v => v + 1);
+    setMobilePane("transcript");
+  }
+
   return (
     <div
-      className="workspace consultation-workspace"
+      className="workspace consultation-workspace chat-workspace"
       data-transcript-only={transcriptOnly}
     >
       <header className="workspace-header">
@@ -299,6 +321,7 @@ export function Workspace({
                 onFreshness={setRealtimeFresh}
               />
             )}
+            {!workspace.realtime && <LiveTranscriptControl workspace={workspace} fresh={live.fresh} error={live.error || actionError || ""} busy={!!busy} disabled={deviceDisconnected || chatBusy} manualDirty={manualDirty} onStart={beginStream} onFinish={finishStream} />}
             {workspace.patient_ref ? (
               <span className="patient-ref">{workspace.patient_ref}</span>
             ) : null}
@@ -310,12 +333,13 @@ export function Workspace({
           </p>
         </div>
         <div className="workspace-header-actions">
+          <button className="btn btn-primary btn-small" onClick={() => openDraft()} aria-haspopup="dialog">{workspace.draft?.status === "confirmed" ? "查看病历" : "病历草稿"}{draftDirty ? " · 未保存" : ""}</button>
           <button
             className="btn btn-secondary btn-small transcript-focus-toggle"
             aria-pressed={transcriptOnly}
             onClick={() => setTranscriptOnly((v) => !v)}
           >
-            {transcriptOnly ? "展开病历区" : "专注转写"}
+            {transcriptOnly ? "展开 AI 问答" : "专注转写"}
           </button>
           <span
             className={`status-chip tone-${statusTone(workspace.status)}`}
@@ -332,25 +356,6 @@ export function Workspace({
       </p>
       {!workspace.realtime && (
         <>
-          {workspace.transcript?.provider === "live-input" && (
-            <div className="service-notice">
-              外部转录会话 <code>{workspace.id}</code>{" "}
-              {workspace.transcript.state === "streaming" && (
-                <button
-                  className="btn btn-secondary btn-small"
-                  disabled={
-                    !live.fresh ||
-                    deviceDisconnected ||
-                    !!busy ||
-                    !workspace.transcript.segments.length
-                  }
-                  onClick={finishStream}
-                >
-                  结束转录
-                </button>
-              )}
-            </div>
-          )}
           <FollowUpPanel
             session={workspace}
             actor={actor}
@@ -418,16 +423,6 @@ export function Workspace({
         </>
       )}
 
-      {!workspace.realtime && (
-        <StatusStepper
-          status={workspace.status}
-          hasAudio={workspace.audio !== null}
-          hasTranscript={workspace.transcript !== null}
-          hasDraft={workspace.draft !== null}
-          busy={busy}
-        />
-      )}
-
       {workspace.status === "failed" && workspace.error_message ? (
         <div className="alert alert-error" role="alert">
           <div>
@@ -457,7 +452,7 @@ export function Workspace({
       <div className="review-tabs" role="group" aria-label="工作台视图">
         {[
           ["transcript", "问诊与提醒"],
-          ["draft", "病历审核"],
+          ["chat", "AI 问答"],
         ].map(([key, title]) => (
           <button
             key={key}
@@ -495,16 +490,15 @@ export function Workspace({
             itemBusy={itemBusy || deviceDisconnected || !!busy}
             onItemAction={(item, status) => void actOnItem(item, status)}
             onGuidanceUpdate={onWorkspaceUpdated}
-            onGuidanceLocate={(ids) => {
-              setGuidanceSources(ids);
-              setSourceFocusToken((v) => v + 1);
-              setMobilePane("transcript");
-            }}
+            onGuidanceLocate={locateSentences}
           />
         </div>
+        <AssistantChat key={workspace.id} workspace={workspace} disabled={deviceDisconnected || !!busy} draftDirty={draftDirty} onBusyChange={setChatBusy} onDirtyChange={setChatDirty} onLocate={locateSentences} onOpenDraft={openDraft} />
+      </div>
+      <Modal open={!!draftView && !sourceOpen && !exportOpen} initialFocusId={draftView?.field && `draft-label-${draftView.field}`} className="draft-dialog" title="病历草稿与审核" subtitle="收起后保留本次未保存输入，确认后才能导出正式病历。" onClose={() => setDraftView(null)} closeDisabled={!!busy}>
         <DraftPanel
           workspace={workspace}
-          busy={busy}
+          busy={chatBusy ? "generate" : busy}
           selectedFieldKey={selectedFieldKey}
           deviceDisconnected={
             deviceDisconnected ||
@@ -521,7 +515,7 @@ export function Workspace({
           onCopy={handleCopy}
           onDirtyChange={setDraftDirty}
         />
-      </div>
+      </Modal>
       {sourceOpen && (
         <Modal
           className="source-drawer"

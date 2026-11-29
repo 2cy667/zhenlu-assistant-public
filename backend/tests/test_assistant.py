@@ -72,8 +72,14 @@ def test_qwen_assistant_only_receives_current_session_and_rejects_unknown_source
         def answer(self, question, context):
             return AssistantResult("answered", ({"text": "无过敏", "evidence_ids": ["segment:other-session"]},))
     client.app.state.assistant_provider = Invalid()
-    bad = client.post(f"/api/sessions/{sid}/assistant/questions", json={"question": "过敏情况？"})
+    url = f"/api/sessions/{sid}/assistant/questions"
+    payload = {"question": "过敏情况？"}
+    key = {"Idempotency-Key": "invalid-answer"}
+    bad = client.post(url, json=payload, headers=key)
     assert bad.status_code == 502 and bad.json()["code"] == "assistant_invalid_response"
+    assert bad.json()["job_status"] == "failed"
+    replay = client.post(url, json=payload, headers=key)
+    assert replay.status_code == 502 and replay.json() == bad.json()
     assert len(client.get(f"/api/sessions/{sid}/assistant/questions").json()["items"]) == 1
 
 

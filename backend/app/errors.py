@@ -12,20 +12,25 @@ logger = logging.getLogger(__name__)
 
 
 class ApiError(Exception):
-    def __init__(self, status_code: int, code: str, message: str, *, metrics: dict | None = None) -> None:
+    def __init__(self, status_code: int, code: str, message: str, *, metrics: dict | None = None,
+                 job_status: str | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
         self.metrics = metrics or {}
+        self.job_status = job_status
 
 
 def setup_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def handle_api_error(_: Request, exc: ApiError) -> JSONResponse:
+        body = {"code": exc.code, "message": exc.message}
+        if exc.job_status is not None:
+            body["job_status"] = exc.job_status
         return JSONResponse(
             status_code=exc.status_code,
-            content={"code": exc.code, "message": exc.message},
+            content=body,
         )
 
     @app.exception_handler(RequestValidationError)

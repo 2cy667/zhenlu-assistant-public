@@ -120,7 +120,7 @@ export interface SessionSummary {
 }
 
 export interface SessionDetail extends SessionSummary {
-  dialogue?: { transcript_id: string; turns: DialogueTurn[] } | null;
+  dialogue?: { id?: string; transcript_id: string; turns: DialogueTurn[] } | null;
   realtime?: RealtimeState | null;
   error_message: string | null;
   audio: AudioInfo | null;

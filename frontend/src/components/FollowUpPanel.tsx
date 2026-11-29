@@ -20,17 +20,6 @@ const labels: Record<GuidanceStatus, string> = {
   resolved: "已解决",
   dismissed: "已忽略",
 };
-type Answer = {
-  id: string;
-  question: string;
-  status: string;
-  context_version: { transcript_revision: number; record_kind: string };
-  answers: {
-    text: string;
-    sources: { id: string; text?: string; value?: string; label?: string }[];
-  }[];
-};
-
 export function FollowUpPanel({
   session,
   actor,
@@ -69,9 +58,6 @@ export function FollowUpPanel({
     [carryEdit, setCarryEdit] = useState(false);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const [question, setQuestion] = useState(""),
-    [answers, setAnswers] = useState<Answer[]>([]);
-  const [qaOpen, setQaOpen] = useState(false);
   const requestId = useRef(crypto.randomUUID());
   const readOnly = !!session.confirmed_version;
   useEffect(() => {
@@ -92,23 +78,6 @@ export function FollowUpPanel({
     session.confirmed_version,
     retry,
   ]);
-  useEffect(() => {
-    if (!qaOpen) return;
-    const c = new AbortController();
-    request<{ items: Answer[] }>(path + "/assistant/questions", {
-      signal: c.signal,
-    })
-      .then((v) => {
-        if (!c.signal.aborted)
-          setAnswers((current) => [
-            ...new Map([...current, ...v.items].map((a) => [a.id, a])).values(),
-          ]);
-      })
-      .catch((e) => {
-        if (!c.signal.aborted) setError(errorMessage(e));
-      });
-    return () => c.abort();
-  }, [path, qaOpen]);
   async function run(task: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
@@ -125,7 +94,6 @@ export function FollowUpPanel({
   const locked = disabled || busy;
   const unsaved = Boolean(
     title.trim() ||
-    question.trim() ||
     (editing &&
       (result !== editing.result || carryEdit !== editing.carry_forward)),
   );
@@ -330,73 +298,6 @@ export function FollowUpPanel({
           </form>
         )}
       </details>
-      {session.transcript && (
-        <details onToggle={(e) => setQaOpen(e.currentTarget.open)}>
-          <summary>查询本次会话</summary>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void run(async () => {
-                const answer = await write<Answer>(
-                  path + "/assistant/questions",
-                  "POST",
-                  { question: question.trim() },
-                );
-                setAnswers((old) => [
-                  answer,
-                  ...old.filter((a) => a.id !== answer.id),
-                ]);
-                setQuestion("");
-              });
-            }}
-          >
-            <label className="form-label">
-              向会话助手提问
-              <input
-                value={question}
-                disabled={busy}
-                onChange={(e) => setQuestion(e.target.value)}
-                maxLength={2000}
-              />
-            </label>
-            <button
-              className="btn btn-secondary btn-small"
-              disabled={locked || !question.trim()}
-            >
-              提交问题
-            </button>
-          </form>
-          {answers.map((a) => (
-            <div key={a.id}>
-              <strong>{a.question}</strong>
-              <small>
-                {" "}
-                · 转录第 {a.context_version.transcript_revision} 版
-              </small>
-              {a.status !== "answered" && (
-                <p>
-                  {a.status === "insufficient"
-                    ? "当前记录依据不足。"
-                    : "超出本次记录范围。"}
-                </p>
-              )}
-              {a.answers.map((entry, n) => (
-                <div key={n}>
-                  <p>{entry.text}</p>
-                  <details>
-                    <summary>回答依据</summary>
-                    {entry.sources.map((s) => (
-                      <p key={s.id}>
-                        {s.label} {s.text || s.value}
-                      </p>
-                    ))}
-                  </details>
-                </div>
-              ))}
-            </div>
-          ))}
-        </details>
-      )}
       {error && (
         <p className="field-error" role="alert">
           {error}
