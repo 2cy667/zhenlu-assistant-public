@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import json
+import sys
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -195,7 +198,7 @@ def test_trailing_silence_is_trimmed(tmp_path):
     assembler.feed("TURN 0 32000 0")
     assembler.feed(chunk_line(32000, 128000))       # 之后 8 s 静音
     assert assembler.feed("SESSION_END 0") == "sentence-end"
-    path = assembler.close()
+    path = assembler.close(trim_silence=True)
 
     data = read_wav(path)
     duration = len(data) / 2 / SR
@@ -221,34 +224,88 @@ def test_device_state_writer_heartbeat(tmp_path):
     assert data["connected"] is False
 
 
-if __name__ == "__main__":
-    # 不依赖 pytest 的独立跑法：python test_recorder.py
-    # 可用 REC_TEST_BASE 指定一个已存在、可写的目录（某些受限环境里
-    # 进程自己新建的目录反而写不进去）。
-    import os
-    import shutil
-    import traceback
+def unfinished_turns():
+    yield "SESSION_START 0"
+    yield chunk_line(0, SR)
+    yield f"TURN 0 {SR} 0"
+    yield chunk_line(SR, 4 * SR, value=2)
 
-    base = Path(os.environ.get("REC_TEST_BASE") or "recorder-test-cases")
-    base.mkdir(parents=True, exist_ok=True)
-    failures = 0
-    total = 0
-    for name in sorted(list(globals())):
-        if not name.startswith("test_"):
-            continue
-        func = globals()[name]
-        if not callable(func):
-            continue
-        total += 1
-        case_dir = base / name
-        case_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            func(case_dir)
-            print(f"PASS {name}")
-        except Exception:  # noqa: BLE001 - 独立跑法需要打印完整堆栈
-            failures += 1
-            print(f"FAIL {name}")
-            traceback.print_exc()
-    shutil.rmtree(base, ignore_errors=True)
-    print(f"\n{total} 个用例，失败 {failures} 个")
-    raise SystemExit(1 if failures else 0)
+
+def test_manual_stop_preserves_last_unmarked_turn(tmp_path, monkeypatch):
+    def interrupted():
+        yield from unfinished_turns()
+        raise KeyboardInterrupt
+
+    paths = []
+    def uploaded(path, *_):
+        paths.append(path)
+        return "session"
+    monkeypatch.setattr(recorder, "upload", uploaded)
+    args = SimpleNamespace(no_upload=False, api="unused", patient="test", transcribe=False)
+    assert recorder.run_lines(interrupted(), args, tmp_path) == ["session"]
+    data = read_wav(paths[0])
+    assert len(data) == 80000 * 2
+    assert data[-2:] == b"\x02\x00"
+
+
+@pytest.mark.parametrize(("gap", "expected"), [(9, 1), (10, 2), (14, 2)])
+def test_replay_uses_sample_clock_before_next_start(tmp_path, gap, expected):
+    end = 9 * SR
+    start = end + gap * SR
+    lines = ["SESSION_START 0", chunk_line(0, SR), f"TURN 0 {SR} 0", f"SESSION_END {end}",
+             f"SESSION_START {start}", chunk_line(start, SR, value=2)]
+    recorder.run_lines(lines, SimpleNamespace(no_upload=True), tmp_path)
+    audio = [read_wav(path) for path in tmp_path.glob("*.wav")]
+    assert len(audio) == expected
+    if expected == 2:
+        assert b"\x01\x00" * SR in audio
+        assert b"\x00\x00" * recorder.PRE_ROLL_SAMPLES + b"\x02\x00" * SR in audio
+
+
+def test_serial_open_failure_never_reports_connected(tmp_path, monkeypatch):
+    states = []
+    write = recorder.DeviceStateWriter._write
+    def record(self, connected):
+        states.append(connected)
+        write(self, connected)
+    def unavailable(*args, **kwargs):
+        raise OSError("port unavailable")
+    state = tmp_path / "state.json"
+    monkeypatch.setattr(recorder.DeviceStateWriter, "_write", record)
+    monkeypatch.setitem(sys.modules, "serial", SimpleNamespace(Serial=unavailable))
+    monkeypatch.setattr(sys, "argv", ["recorder", "--state-file", str(state), "--no-upload"])
+    assert recorder.main() == 1
+    assert states == [False]
+    assert not json.loads(state.read_text())["connected"]
+
+
+def test_serial_disconnect_saves_full_local_wav(tmp_path, monkeypatch, capsys):
+    state = tmp_path / "state.json"
+    frames = iter(unfinished_turns())
+    class Port:
+        closed = False
+        def reset_input_buffer(self):
+            assert not state.exists()
+        def read(self, size):
+            assert json.loads(state.read_text())["connected"]
+            line = next(frames, None)
+            if line is None:
+                raise OSError("unplugged")
+            return (line + "\n").encode("ascii")
+        def close(self):
+            self.closed = True
+    port = Port()
+    uploads = []
+    monkeypatch.setattr(recorder, "upload", lambda *args: uploads.append(args))
+    monkeypatch.setitem(sys.modules, "serial", SimpleNamespace(Serial=lambda *args, **kwargs: port))
+    monkeypatch.setattr(sys, "argv", ["recorder", "--state-file", str(state), "--out", str(tmp_path)])
+    assert recorder.main() == 1
+    assert port.closed and not json.loads(state.read_text())["connected"]
+    path, = tmp_path.glob("*.wav")
+    assert len(read_wav(path)) == 80000 * 2
+    assert not list(tmp_path.glob("*.pcm")) and not uploads
+    assert "录音不完整" in capsys.readouterr().out
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))

@@ -16,7 +16,7 @@
 
 1. **一次问诊只传一次**：固件的 8 秒静音只是"这一句说完了"，医生中途
    停顿十几秒很常见。录音代理把连续多个 SESSION 合并成一个文件，
-   直到「15 秒没有新音频」才收尾上传。
+   直到 SESSION_END 后再静音 10 秒才收尾上传。
 2. **前导回填**：说话开头的那几块音频可能早于 SESSION_START 到达，
    代理保留最近 3 秒的滚动缓冲，收到 SESSION_START 时回填，
    避免吃掉第一个字。
@@ -166,7 +166,7 @@ class SessionAssembler:
     def duration_s(self) -> float:
         return max(self.end - self.base, 0) / self.sample_rate
 
-    def close(self) -> Path | None:
+    def close(self, *, trim_silence: bool = False) -> Path | None:
         """收尾：补 WAV 头，删掉中间 PCM，返回 WAV 路径。"""
         if self._handle is None:
             return None
@@ -176,7 +176,7 @@ class SessionAssembler:
 
         # 最后一句之后的静音不该传上去（按秒计费），只裁尾巴
         end = self.end
-        if self.turns:
+        if trim_silence and self.turns:
             last_voice = max(stop for _, stop in self.turns)
             if last_voice > self.base and (end - last_voice) > self.sample_rate:
                 end = last_voice + self.sample_rate // 2
@@ -334,7 +334,7 @@ class SerialLineReader:
                     return text
                 continue
             if time.monotonic() - self._last_data > self._idle_timeout:
-                raise StopIteration
+                raise OSError("串口长时间没有数据")
             data = self._read(self._buffer_size)
             if data:
                 self._buf.extend(data)
@@ -343,23 +343,16 @@ class SerialLineReader:
 
 # ---------------- 主流程 ----------------
 
-def _guarded_lines(lines):
-    """Ctrl+C 时正常结束迭代，让后面的 finalize 仍能把已录内容上传。"""
-    try:
-        yield from lines
-    except KeyboardInterrupt:
-        print("  用户中断，立即收尾上传…", flush=True)
-
-
-def run_lines(lines, args, out_dir: Path) -> list[str]:
+def run_lines(lines, args, out_dir: Path, *, on_disconnect=None) -> list[str]:
     assembler = SessionAssembler(out_dir)
     uploaded: list[str] = []
     chunk_count = 0
     recent: deque[tuple[int, bytes]] = deque()
     recent_samples = 0
     captured = False
-    pending_since: float | None = None      # 最后一句结束后开始计时
-    grace = float(getattr(args, "idle_timeout", 5.0))
+    pending_sample: int | None = None
+    live_deadline: float | None = None
+    grace = float(getattr(args, "idle_timeout", 10.0))
 
     uploads: queue.Queue = queue.Queue()
     sentinel = object()
@@ -384,17 +377,33 @@ def run_lines(lines, args, out_dir: Path) -> list[str]:
         thread = threading.Thread(target=worker, name="upload", daemon=True)
         thread.start()
 
-    def finalize() -> None:
-        path = assembler.close()
+    def finalize(*, trim_silence=False, incomplete=False) -> None:
+        path = assembler.close(trim_silence=trim_silence)
         if path is None:
             return
         print(f"  会话结束：{assembler.duration_s():.1f} s，"
               f"{path.stat().st_size / 1024 / 1024:.1f} MB，"
               f"话轮 {len(assembler.turns)} 个，丢块 {assembler.dropped}", flush=True)
-        if not args.no_upload:
+        if incomplete:
+            print(f"  本场录音不完整，已保存可回听的 WAV：{path}。请核对后手动上传。", flush=True)
+        elif not args.no_upload:
             uploads.put(path)
 
-    for raw in _guarded_lines(lines):
+    def consume(raw: str) -> None:
+        nonlocal chunk_count, recent_samples, captured, pending_sample, live_deadline
+        if pending_sample is not None:
+            parts = raw.split(maxsplit=2)
+            position = None
+            if len(parts) >= 2 and parts[0] in {"SESSION_START", "CHK", "TURN", "DROP", "SESSION_END"}:
+                try:
+                    position = int(parts[1])
+                except ValueError:
+                    pass
+            if ((position is not None and position - pending_sample >= grace * SAMPLE_RATE)
+                    or (live_deadline is not None and time.monotonic() >= live_deadline)):
+                finalize(trim_silence=True)
+                pending_sample = live_deadline = None
+                print("  已收尾，可以继续说下一场；Ctrl+C 退出。", flush=True)
         if raw.startswith("CHK ") and not raw.startswith("CHK #"):
             chunk_count += 1
             if chunk_count == 1:
@@ -423,34 +432,43 @@ def run_lines(lines, args, out_dir: Path) -> list[str]:
         if event == "start":
             captured = True
             print(f"  会话开始（采样 {assembler.base + assembler.pre_roll}，含 300 ms 前导）", flush=True)
-            pending_since = None
             # 回填：把 SESSION_START 之前已经流过去的开头补进来
             for absolute, pcm in list(recent):
                 if absolute >= assembler.base:
                     assembler.write(absolute, pcm)
-        elif event == "continue":
-            pending_since = None
-        elif event == "turn":
-            pending_since = None
-        elif event == "sentence-end":
-            # 固件静音 8 秒后才发这个；再等 grace 秒没有新内容就收尾
-            if assembler.active:
-                pending_since = time.monotonic()
+        if event in ("start", "continue", "turn"):
+            pending_sample = live_deadline = None
+        elif event == "sentence-end" and assembler.active:
+            try:
+                pending_sample = int(raw.split()[1])
+            except (IndexError, ValueError):
+                return
+            if isinstance(lines, SerialLineReader):
+                live_deadline = time.monotonic() + grace
         elif event == "drop":
             print("  警告：设备缓冲被覆盖，音频有缺口", flush=True)
 
-        if pending_since is not None and time.monotonic() - pending_since > grace:
-            print(f"  最后一句后已静音 {grace:.0f} 秒，收尾。", flush=True)
-            finalize()
-            pending_since = None
-            print("  已收尾，可以继续说下一场；Ctrl+C 退出。", flush=True)
-
-    finalize()
-
-    if thread is not None:
-        uploads.put(sentinel)
-        thread.join(timeout=600)
-        uploads.join()
+    iterator = iter(lines)
+    try:
+        while True:
+            try:
+                raw = next(iterator)
+            except StopIteration:
+                finalize(trim_silence=pending_sample is not None)
+                break
+            except OSError:
+                if on_disconnect:
+                    on_disconnect()
+                finalize(incomplete=True)
+                raise
+            consume(raw.strip())
+    except KeyboardInterrupt:
+        print("  用户结束录音，保留至最后收到的采样。", flush=True)
+        finalize()
+    finally:
+        if thread is not None:
+            uploads.put(sentinel)
+            thread.join()
     if upload_error:
         print(f"  后台上传出错：{upload_error[0]}", flush=True)
     return uploaded
@@ -474,41 +492,39 @@ def main() -> int:
 
     out_dir = Path(args.out)
 
-    writer = None
-    if args.state_file:
-        writer = DeviceStateWriter(Path(args.state_file))
-        writer.start()
-        print(f"  设备心跳 → {args.state_file}（后端据此判断“设备已连接”）", flush=True)
-
     if args.replay:
         print(f"回放 {args.replay}", flush=True)
         with open(args.replay, "r", encoding="utf-8", errors="ignore") as handle:
             uploaded = run_lines(handle, args, out_dir)
-        if writer is not None:
-            writer.stop()
     else:
+        writer = DeviceStateWriter(Path(args.state_file)) if args.state_file else None
+        port = None
         try:
-            import serial
-        except ImportError:
-            sys.stderr.write("缺少 pyserial，先运行：python -m pip install pyserial\n")
-            return 2
-        print(f"打开 {args.port} @ {args.baud} …", flush=True)
-        port = serial.Serial(args.port, args.baud, timeout=0.2)
-        port.reset_input_buffer()
-        print("就绪：开始问诊即可；停顿不要紧，说完后静音约 18 秒会自动收尾上传"
-              "（Ctrl+C 立即收尾）", flush=True)
-
-        uploaded = []
-        try:
-            # 串口本身不会空闲（固件一直在发流），这里的 idle 只是拔线兜底
+            try:
+                import serial
+            except ImportError:
+                sys.stderr.write("缺少 pyserial，先运行：python -m pip install pyserial\n")
+                return 2
+            print(f"打开 {args.port} @ {args.baud} …", flush=True)
+            port = serial.Serial(args.port, args.baud, timeout=0.2)
+            port.reset_input_buffer()
+            if writer:
+                writer.start()
+                print(f"  设备心跳 → {args.state_file}", flush=True)
+            print("就绪：开始问诊即可；Ctrl+C 立即收尾。", flush=True)
             reader = SerialLineReader(port.read, idle_timeout=300)
-            uploaded = run_lines(reader, args, out_dir)
+            uploaded = run_lines(reader, args, out_dir, on_disconnect=writer.stop if writer else None)
+        except OSError as exc:
+            print(f"录音代理出错：{exc}", file=sys.stderr, flush=True)
+            return 1
         except KeyboardInterrupt:
             print("用户中断", flush=True)
+            return 0
         finally:
-            port.close()
             if writer is not None:
                 writer.stop()
+            if port is not None:
+                port.close()
 
     if uploaded:
         print(f"本次共上传 {len(uploaded)} 场会话。", flush=True)

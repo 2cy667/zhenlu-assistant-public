@@ -50,7 +50,7 @@
 - 收到 `SESSION_START` 时保留起点前 300 ms，避免吃掉第一个字的声母
 - **`SESSION_END` 后不立刻上传**，而是再等 `--idle-timeout`（默认 10 秒）
 - 若这期间又出现新的 `SESSION_START`，说明医生只是停顿，继续写同一个文件
-- 只有"最后一句之后静音约 18 秒（固件 8 秒 + 代理 10 秒）"才收尾上传；按 Ctrl+C 立即收尾
+- 最后一句之后静音约 18 秒（固件 8 秒 + 代理 10 秒）自动收尾。离线回放按抓包采样位置分场。按 Ctrl+C 会保留至最后收到的采样并收尾；串口异常断开时，本场整段保存为本地 WAV，核对后可在工作台手动上传。
 - 上传与转写在**后台线程**进行，不阻塞串口读取，否则后续对话会丢
 
 ## 4. 桌面端：`desktop/recorder.py`
@@ -139,6 +139,6 @@ D:\anaconda\python.exe desktop\recorder.py --port COM5 --state-file D:\esp32\dev
 `desktop/tests/test_recorder.py` 覆盖拼包逻辑（时间轴、缺口补零、跨会话、坏包容错）：
 
 ```powershell
-python desktop\tests\test_recorder.py      # 独立运行，不依赖 pytest
+python desktop\tests\test_recorder.py      # 使用安装了 pytest 的开发环境
 # 或 pytest desktop/tests
 ```
