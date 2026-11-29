@@ -112,13 +112,16 @@ def create_session(
                     org_id,
                     doctor_id,
                     status,
-                    started_at
+                    started_at,
+                    ended_at
                 )
-                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP,
+                        CASE WHEN ? IN ('completed', 'cancelled') THEN CURRENT_TIMESTAMP END)
             """, (
                 session_id,
                 org_id,
                 doctor_id,
+                status,
                 status
             ))
 

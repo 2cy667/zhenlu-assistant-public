@@ -259,7 +259,8 @@ def update_audio_chunk_status(
     try:
         with conn:
 
-            # 查询现有分片
+            # 在读取旧状态前取得写锁，使状态校验和更新属于同一次状态转换。
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("""
                 SELECT upload_status
                 FROM audio_chunks
