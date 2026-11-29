@@ -154,7 +154,7 @@ export function TranscriptPanel({
       <header className="card-header">
         <div>
           <div className="heading-row">
-            <h2>{workspace.realtime ? "实时转写" : "问诊转写"}</h2>
+            <h2>{workspace.realtime || transcript?.provider === "live-input" || transcript?.state === "streaming" ? "实时转写" : "问诊转写"}</h2>
             {transcript?.provider === "manual" ? (
               <span className="badge badge-outline">手动录入</span>
             ) : transcript?.is_mock ? (
@@ -225,11 +225,11 @@ export function TranscriptPanel({
         </div>
       )}
 
-      {!transcript && workspace.realtime ? (
+      {(!transcript && workspace.realtime) || (transcript?.state === "streaming" && !transcript.segments.length) ? (
         <div className="empty-panel">
           <EmptyWaveform />
           <h3>等待实时转写</h3>
-          <p>采集端上传片段，识别完成的对话会在这里逐段显示。</p>
+          <p>采集端识别完成后，对话会在这里逐句显示。</p>
         </div>
       ) : !transcript ? (
         <div className="empty-panel">
@@ -344,7 +344,8 @@ export function TranscriptPanel({
               const activeHints = hints.filter(
                 (item) => item.status === "open" || item.status === "asked",
               );
-              const hintTone = activeHints.some(
+              const nativeHints = nativeBySentence.get(segment.id) ?? [];
+              const hintTone = nativeHints.some(item => item.category !== "follow_up") || activeHints.some(
                 (item) => item.kind === "verify",
               )
                 ? "verify"
@@ -353,7 +354,7 @@ export function TranscriptPanel({
                 <article
                   key={segment.id}
                   id={`segment-${segment.id}`}
-                  className={`segment${highlighted ? " highlighted" : ""}${activeHints.length ? ` segment-has-hint segment-hint-${hintTone}` : ""}`}
+                  className={`segment${highlighted ? " highlighted" : ""}${activeHints.length || nativeHints.length ? ` segment-has-hint segment-hint-${hintTone}` : ""}`}
                   data-highlighted={highlighted ? "true" : "false"}
                 >
                   <div className="segment-side">
@@ -401,7 +402,7 @@ export function TranscriptPanel({
                             {older ? "较早转录 · " : ""}
                             {categories[s.category] || "会诊建议"} · {s.title}
                           </strong>
-                          <p>{s.suggestion}</p>
+                          <h3>{s.suggestion}</h3>
                           <p>{s.rationale}</p>
                           {s.missing_information.length > 0 && (
                             <p>待核实：{s.missing_information.join("、")}</p>

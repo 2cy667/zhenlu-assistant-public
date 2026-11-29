@@ -4,6 +4,8 @@
 
 本契约适用于 VITE_DEVICE_GATEWAY=true 的独立分段采集网关。本仓库默认使用单文件录音上传、外部最终转录与 [SSE 会诊快照](api.md#follow-up-api)。
 
+> 2026-11-29：默认音频入口已接入现行 `POST /sessions/{id}/transcript/stream` 与 `GET /live/events`。下文的 `/sessions/realtime`、设备控制和轮询仅描述可选网关提案，不是默认链路。详见 [工作台对接说明](api.md#workbench-chat-api)。
+
 ## 1. 页面与职责
 
 原首页“音频问诊” → 新建问诊“实时音频” → 原审核工作台。没有新应用、第二套登录或独立记录库。原模板、病历记录、确认和导出复用。

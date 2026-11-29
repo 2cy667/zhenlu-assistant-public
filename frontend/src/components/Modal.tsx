@@ -1,6 +1,9 @@
 import { useEffect, useRef, useId, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
+let openModalCount = 0;
+let originalOverflow = "";
+
 interface ModalProps {
   title: string;
   subtitle?: string;
@@ -9,6 +12,7 @@ interface ModalProps {
   onClose: () => void;
   closeDisabled?: boolean;
   className?: string;
+  open?: boolean;
 }
 
 export function Modal({
@@ -19,24 +23,35 @@ export function Modal({
   onClose,
   closeDisabled = false,
   className = "",
+  open = true,
 }: ModalProps) {
   const panel = useRef<HTMLElement>(null);
   const titleId = useId();
   useEffect(() => {
+    if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
     panel.current?.focus();
     return () => {
       if (!document.body.classList.contains("authentication-locked"))
         previous?.focus();
     };
-  }, []);
+  }, [open]);
   useEffect(() => {
+    if (!open) return;
+    if (openModalCount++ === 0) originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { if (--openModalCount === 0) document.body.style.overflow = originalOverflow; };
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
     function onKeyDown(event: KeyboardEvent) {
       if (document.body.classList.contains("authentication-locked")) return;
+      const dialogs = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].filter(el => el.getClientRects().length);
+      if (dialogs.at(-1) !== panel.current) return;
       if (event.key === "Tab") {
-        const controls = panel.current?.querySelectorAll<HTMLElement>(
-          "button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href]",
-        );
+        const controls = [...(panel.current?.querySelectorAll<HTMLElement>(
+          "button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],summary",
+        ) ?? [])].filter(el => el.getClientRects().length);
         if (!controls?.length) {
           event.preventDefault();
           return;
@@ -60,17 +75,15 @@ export function Modal({
       }
     }
     document.addEventListener("keydown", onKeyDown);
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
     return () => {
       document.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
     };
-  }, [closeDisabled, onClose]);
+  }, [closeDisabled, onClose, open]);
 
   return createPortal(
     <div
       className={`modal-backdrop ${className}`}
+      hidden={!open}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !closeDisabled) {
           onClose();
