@@ -12,10 +12,11 @@ from starlette.concurrency import run_in_threadpool
 from app.database import get_db
 from app.errors import ApiError
 from app.follow_up_schemas import AdviceHistoryOut, AdviceStatusOut, LiveSnapshotOut
-from app.models import AdvisorRun
+from app.models import AdvisorRun, AdvisorState
 from app.schemas import LiveAssistantControl
 from app.serializers import transcript_dict
-from app.services.live_assistant import advice_status, control_advisor, run_snapshot
+from app.services.live_assistant import advice_status, control_advisor, live_speaker_roles, run_snapshot
+from app.services.live_roles import pending_positions
 from app.services.session_service import get_session_or_404
 from app.services.follow_up import list_items
 
@@ -59,9 +60,22 @@ def history(session_id: str, limit: int = Query(default=20, ge=1, le=100), offse
 def event_snapshot(app, session_id: str) -> dict:
     with app.state.db.session_factory() as db:
         session = get_session_or_404(db, session_id)
+        assistant = _status(db, session_id, app)
+        show_inferred = assistant["available"] and assistant["enabled"] and app.state.settings.dialogue_provider == "qwen"
+        t = session.transcript
+        role_status = "idle"
+        if (show_inferred and assistant["worker_enabled"] and t and not t.is_mock and not session.dialogue
+                and not session.confirmed_version and t.state != "interrupted"):
+            state = db.get(AdvisorState, session_id)
+            if state and state.roles_pending_since:
+                role_status = "pending"
+            elif pending_positions(t):
+                role_status = "needs_analysis"
         return LiveSnapshotOut.model_validate({
             "transcript": transcript_dict(session.transcript) if session.transcript else None,
-            "assistant": _status(db, session_id, app),
+            "speaker_roles": live_speaker_roles(session, show_inferred=show_inferred),
+            "speaker_role_status": role_status,
+            "assistant": assistant,
             "items": list_items(db, session, advisor_enabled=app.state.settings.live_assistant_enabled),
         }).model_dump()
 

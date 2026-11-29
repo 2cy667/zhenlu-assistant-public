@@ -42,7 +42,7 @@ def assistant_context(session: ConsultationSession) -> dict:
     context = {"version": version, "evidence": evidence}
     if session.dialogue:
         version["dialogue_id"] = session.dialogue.id
-        roles = {turn["segment_id"]: turn for turn in session.dialogue.turns}
+        roles = {turn["segment_id"]: turn for turn in session.dialogue.role_turns}
         for item in evidence:
             turn = roles.get(item.get("segment_id"))
             if turn:

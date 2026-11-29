@@ -2,6 +2,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from app.constants import ClinicalRole
 from app.schemas import ConfirmedFieldOut, FieldKey, SegmentOut, TranscriptOut
 
 
@@ -157,7 +158,18 @@ class AdviceHistoryOut(BaseModel):
     items: list[AdviceRunOut]
 
 
+class LiveSpeakerRole(BaseModel):
+    segment_id: str
+    role: ClinicalRole
+    role_basis: Literal["explicit", "inferred"]
+    content_kind: Literal["speech"]
+    source_segment_ids: list[str]
+    transcript_revision: int
+
+
 class LiveSnapshotOut(BaseModel):
     transcript: TranscriptOut | None
+    speaker_roles: list[LiveSpeakerRole]
+    speaker_role_status: Literal["idle", "pending", "needs_analysis"]
     assistant: AdviceStatusOut
     items: list[ItemOut]

@@ -6,15 +6,18 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Event
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
-from app.models import AdvisorState, utcnow
+from app.models import AdvisorState, TranscriptSegment, utcnow
 from app.providers.clinical_advisor import AdvisorResult
-from app.providers.qwen_client import DraftProviderError
+from app.providers.dialogue import DialogueResult, QwenDialogueProvider, explicit_role
+from app.providers.qwen_client import DraftProviderError, QwenJsonClient
 from app.services.advice_state import recover_advisor_runs
 from app.services.live_assistant import ClinicalAdvisorWorker, claim_advice, control_advisor, execute_advice
+from app.services.live_roles import claim_roles, execute_roles
 from tests.test_fun_asr import FakeConnection, finished_event, provider_for, result_event, wav_bytes
 from tests.test_live_transcript import append, new_stream
 
@@ -68,6 +71,145 @@ def status(client, sid):
 
 def history(client, sid):
     return client.get(f"/api/sessions/{sid}/assistant/advice/history").json()["items"]
+
+
+class RecordingRoleProvider:
+    name = "role-test"
+    is_mock = True
+
+    def __init__(self):
+        self.during_call = None
+        self.invalid = False
+        self.unassigned = False
+
+    def structure(self, document):
+        if self.during_call:
+            self.during_call()
+        roles = []
+        for s in document.segments:
+            role = explicit_role(s.speaker, s.text)
+            if role == "未知" and not self.unassigned:
+                role = "医生" if "查体" in s.text else "患者" if "来看" in s.text else "未知"
+            role = role or "未知"
+            refs = [s.id] if role != "未知" else []
+            roles.append({"segment_id": s.id, "role": role, "source_segment_ids": ["foreign"] if self.invalid else refs})
+        return DialogueResult(tuple(roles), {"cost_status": "not_billed"})
+
+
+def test_streaming_roles_appear_before_completion_and_can_be_revised(advisor_client):
+    client, advisor = advisor_client
+    client.app.state.settings.dialogue_provider = "qwen"
+    provider = client.app.state.dialogue_provider = RecordingRoleProvider()
+    sid = new_stream(client)
+    base = f"/api/sessions/{sid}"
+    transcript = client.post(base + "/transcript/stream/segments", json={
+        "request_id": "first", "expected_revision": 0,
+        "segments": [
+            {"seq": 0, "speaker_id": 0, "text": "我先为您查体，再看看检查结果。"},
+            {"seq": 1, "speaker_id": 1, "text": "我这几天咳嗽，今天来看看。"},
+            {"seq": 2, "text": "【重叠语音】"},
+            {"seq": 3, "text": "医生：哪里痛？患者：这里。"},
+            {"seq": 4, "text": "病人：我咳嗽三天了。"},
+            {"seq": 5, "speaker": "医生", "text": "患者：咳嗽。"},
+        ],
+    }).json()
+    doctor, patient, _, _, labelled_patient, _ = [s["id"] for s in transcript["segments"]]
+    def snapshot():
+        return client.get(base + "/live/snapshot").json()
+
+    # A stored hint produced under the old three-role schema must not break snapshots.
+    with client.app.state.db.session_factory() as db:
+        db.get(TranscriptSegment, patient).live_role = {"segment_id": patient, "role": "家属", "role_basis": "inferred",
+            "content_kind": "speech", "source_segment_ids": [patient], "transcript_revision": 1}
+        db.commit()
+    immediate = snapshot()["speaker_roles"]
+    assert [(r["segment_id"], r["role"], r["role_basis"]) for r in immediate] == [(labelled_patient, "患者", "explicit")]
+    provider.during_call = lambda: append(client, sid, revision=1, seq=6, text="家属：我是她女儿。")
+    batch = claim_roles(client.app, sid)
+    assert batch.targets == {doctor, patient}
+    assert claim_roles(client.app, sid) is None
+    execute_roles(client.app, batch)
+    live = snapshot()
+    assert live["transcript"]["state"] == "streaming" and live["transcript"]["revision"] == 2
+    assert live["transcript"]["segments"][:6] == transcript["segments"]
+    assert live["transcript"]["segments"][0]["speaker"] == "speaker_0" and client.get(base).json()["dialogue"] is None
+    assert [r for r in live["speaker_roles"] if r["role_basis"] == "inferred"] == [
+        {"segment_id": src, "role": role, "source_segment_ids": [src], "role_basis": "inferred",
+         "content_kind": "speech", "transcript_revision": 1} for src, role in [(doctor, "医生"), (patient, "患者")]
+    ]
+    assert snapshot()["speaker_roles"] == live["speaker_roles"]
+    provider.during_call = None
+    provider.invalid = True
+    execute_roles(client.app, claim_roles(client.app, sid))
+    assert claim_roles(client.app, sid) is None
+    analyze(client, sid)
+    assert snapshot()["speaker_roles"] == live["speaker_roles"]
+    assert status(client, sid)["current"]["suggestions"][0]["sources"][0] == transcript["segments"][0]
+    append(client, sid, revision=2, seq=7, text="还有其他要补充的吗？")
+    provider.invalid, provider.unassigned = False, True
+    while batch := claim_roles(client.app, sid):
+        execute_roles(client.app, batch)
+    assert all(r["role_basis"] == "explicit" for r in snapshot()["speaker_roles"])
+
+
+def test_cancelled_role_analysis_cannot_publish_after_reenable(advisor_client):
+    client, _ = advisor_client
+    client.app.state.settings.dialogue_provider = "qwen"
+    provider = client.app.state.dialogue_provider = RecordingRoleProvider()
+    sid = new_stream(client)
+    base = f"/api/sessions/{sid}"
+    append(client, sid, text="今天来看咳嗽。")
+    provider.during_call = lambda: client.put(base + "/assistant/advice/settings", json={"enabled": False})
+    execute_roles(client.app, claim_roles(client.app, sid))
+    client.put(base + "/assistant/advice/settings", json={"enabled": True})
+    assert client.get(base + "/live/snapshot").json()["speaker_roles"] == []
+
+
+def test_role_worker_covers_long_burst_while_clinical_request_is_blocked(settings, monkeypatch):
+    advisor = RecordingAdvisor()
+    started, release = Event(), Event()
+    def wait_for_timeout():
+        started.set()
+        release.wait(10)
+        raise DraftProviderError("draft_timeout", "模型请求超时。")
+    advisor.during_call = wait_for_timeout
+    monkeypatch.setattr("app.main.build_clinical_advisor", lambda cfg: advisor)
+    def role_response(request):
+        messages = json.loads(request.content)["messages"]
+        segments = json.loads(messages[1]["content"])["segments"]
+        labels = {"嗯。": "未知", "我先为您查体。": "医生", "我来看咳嗽。": "患者"}
+        roles = [{"segment_id": s["id"], "role": labels[s["text"]], "source_segment_ids": []} for s in segments]
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {
+            "content": json.dumps({"roles": roles})}}]})
+    provider = QwenDialogueProvider(QwenJsonClient("https://test.example/v1", "test-model", "test-key",
+                                                  transport=httpx.MockTransport(role_response)))
+    monkeypatch.setattr("app.main.build_dialogue_provider", lambda cfg: provider)
+    settings.dialogue_provider = "qwen"
+    settings.job_worker_enabled = settings.live_assistant_enabled = True
+    settings.job_poll_interval_seconds = 0.05
+    settings.live_assistant_debounce_seconds = settings.live_assistant_min_interval_seconds = 0
+    with TestClient(create_app(settings)) as client:
+        sid = new_stream(client)
+        base = f"/api/sessions/{sid}"
+        lines = ["嗯。" if i == 9 else "我先为您查体。" if i % 2 == 0 else "我来看咳嗽。" for i in range(25)]
+        raw = client.post(base + "/transcript/stream/segments", json={"request_id": "burst", "expected_revision": 0,
+            "segments": [{"seq": i, "text": line} for i, line in enumerate(lines)]}).json()
+        try:
+            assert started.wait(3)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                snapshot = client.get(base + "/live/snapshot").json()
+                if len(snapshot["speaker_roles"]) == 24 and snapshot["speaker_role_status"] == "idle":
+                    break
+                time.sleep(0.03)
+            assert snapshot["transcript"] == raw and snapshot["transcript"]["state"] == "streaming"
+            assert [r["segment_id"] for r in snapshot["speaker_roles"]] == [s["id"] for s in raw["segments"] if s["seq"] != 9]
+            assert all(r["source_segment_ids"] == [r["segment_id"]] for r in snapshot["speaker_roles"])
+            assert snapshot["speaker_role_status"] == "idle" and snapshot["assistant"]["active_run_id"]
+            jobs = client.get(base + "/jobs").json()["items"]
+            assert sum(j["operation"] == "live_roles" and j["status"] == "succeeded" for j in jobs) == 4
+        finally:
+            release.set()
 
 
 def test_advice_sources_are_session_scoped_and_do_not_modify_record(advisor_client):

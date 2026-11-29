@@ -29,6 +29,8 @@ def queue_advice(db: Session, session_id: str, revision: int) -> None:
         state.target_revision = revision
     if state.enabled and state.pending_since is None:
         state.pending_since = utcnow()
+    if state.enabled and state.roles_pending_since is None:
+        state.roles_pending_since = utcnow()
     state.error_code = None
     state.error_message = None
 

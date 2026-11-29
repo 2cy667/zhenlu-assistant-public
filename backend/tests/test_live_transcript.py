@@ -117,7 +117,9 @@ def test_sse_initial_and_reconnect_snapshots(client):
 
     assert asyncio.run(snapshot())["transcript"]["revision"] == 0
     append(client, sid)
-    assert asyncio.run(snapshot())["transcript"]["revision"] == 1
+    reconnected = asyncio.run(snapshot())
+    assert reconnected == client.get(f"/api/sessions/{sid}/live/snapshot").json()
+    assert reconnected["transcript"]["revision"] == 1 and reconnected["speaker_roles"][0]["role"] == "患者"
     assert client.get("/api/sessions/missing/live/events").status_code == 404
 
 

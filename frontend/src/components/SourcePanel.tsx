@@ -1,4 +1,5 @@
 import { sourcePlayable } from "../realtime";
+import { SpeakerChip } from "./SpeakerChip";
 import type { DraftField, SessionDetail, TranscriptSegment } from "../types";
 import { formatTimestamp } from "../utils";
 
@@ -14,6 +15,8 @@ export function SourcePanel({
   onSelectField,
 }: SourcePanelProps) {
   const transcript = workspace.transcript;
+  const turns = new Map(workspace.dialogue?.transcript_id === transcript?.id
+    ? workspace.dialogue?.turns.map((turn) => [turn.segment_id, turn]) : []);
 
   function seekAndPlay(source: TranscriptSegment) {
     window.dispatchEvent(
@@ -81,17 +84,7 @@ export function SourcePanel({
               {field.sources.map((source, index) => (
                 <article className="source-item" key={source.id}>
                   <div className="source-item-head">
-                    <span
-                      className={`speaker-chip ${
-                        source.speaker === "医生"
-                          ? "doctor"
-                          : source.speaker === "患者"
-                            ? "patient"
-                            : "unknown"
-                      }`}
-                    >
-                      {source.speaker}
-                    </span>
+                    <SpeakerChip speaker={source.speaker} turn={turns.get(source.id)} />
                     <span className="source-seq">原文 {index + 1}</span>
                   </div>
                   <blockquote className="source-quote">

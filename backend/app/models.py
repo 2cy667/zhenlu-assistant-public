@@ -16,7 +16,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
-from app.constants import DraftStatus, FieldOrigin, SessionStatus
+from app.constants import CLINICAL_ROLES, DraftStatus, FieldOrigin, SessionStatus
 
 
 def utcnow() -> datetime:
@@ -149,6 +149,8 @@ class TranscriptSegment(Base):
     )
     seq: Mapped[int] = mapped_column(Integer)
     speaker: Mapped[str] = mapped_column(String(20), default="未知")
+    # Provisional attribution is kept separate from immutable ASR evidence.
+    live_role: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     text: Mapped[str] = mapped_column(Text)
     # 没有可靠时间信息时必须保持 NULL，不伪造时间戳。
     start_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -333,6 +335,13 @@ class StructuredDialogue(Base):
     notice: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
+    @property
+    def role_turns(self) -> list[dict]:
+        """Read older role assignments under the current contract without rewriting source records."""
+        return [turn if turn["role"] in (*CLINICAL_ROLES, "未知")
+                else {**turn, "role": "未知", "role_basis": "unknown", "source_segment_ids": []}
+                for turn in self.turns]
+
 
 class TranscriptBatch(Base):
     __tablename__ = "transcript_batches"
@@ -351,6 +360,7 @@ class AdvisorState(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     target_revision: Mapped[int] = mapped_column(Integer, default=0)
     pending_since: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    roles_pending_since: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     active_run_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

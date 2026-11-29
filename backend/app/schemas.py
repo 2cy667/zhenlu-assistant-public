@@ -274,6 +274,8 @@ class LiveSegmentInput(BaseModel):
     seq: int = Field(ge=0, le=100000, strict=True)
     text: str = Field(min_length=1, max_length=4000)
     speaker: str = Field(default="未知", min_length=1, max_length=20)
+    speaker_id: int | None = Field(default=None, ge=0, lt=10**12, strict=True, exclude=True,
+                                   description="可选的录音内匿名说话人编号，与 speaker_<编号> 等价")
     start_ms: int | None = Field(default=None, ge=0, strict=True)
     end_ms: int | None = Field(default=None, ge=0, strict=True)
 
@@ -285,7 +287,12 @@ class LiveSegmentInput(BaseModel):
         return value.strip()
 
     @model_validator(mode="after")
-    def timestamps(self):
+    def validate_segment(self):
+        if self.speaker_id is not None:
+            label = f"speaker_{self.speaker_id}"
+            if self.speaker not in ("未知", label):
+                raise ValueError("speaker 和 speaker_id 指向不同标签，请择一提交")
+            self.speaker = label
         if (self.start_ms is None) != (self.end_ms is None):
             raise ValueError("时间戳应同时提供或同时留空")
         if self.start_ms is not None and self.end_ms <= self.start_ms:
