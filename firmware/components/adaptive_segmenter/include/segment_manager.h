@@ -24,12 +24,12 @@ typedef struct {
 
     uint32_t sample_rate_hz;
     uint32_t duration_ms;
-    uint32_t speech_frames;
+    uint32_t speech_frames; /* Input speech frames contributing PCM to this segment. */
 
     const char *end_reason;
 } segment_result_t;
 
-/* Called synchronously whenever a segment is completed. */
+/* Called synchronously. The callback must not call this manager. */
 typedef void (*segment_complete_callback_t)(
     const segment_result_t *result,
     void *user_context
@@ -39,7 +39,7 @@ typedef void (*segment_complete_callback_t)(
 typedef struct {
     uint32_t sample_rate_hz;
     uint32_t silence_end_ms;
-    size_t max_segment_bytes;
+    size_t max_segment_bytes; /* Positive multiple of the two-byte PCM sample size. */
     segment_complete_callback_t on_segment_complete;
     void *user_context;
 } segment_manager_config_t;
