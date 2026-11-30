@@ -1,17 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import type { BusyAction, GuidanceItem, SessionDetail } from "../types";
+import type { BusyAction, SessionDetail } from "../types";
 import { guidanceAnchor, validGuidance } from "../guidance";
-import { ConsultationGuidance } from "./ConsultationGuidance";
 import { SpeakerChip } from "./SpeakerChip";
 import { formatTimestamp } from "../utils";
-import type { Advice, LiveSnapshot, TrackedItem } from "../consultation";
-import type { GuidanceStatus } from "../types";
+import { visibleAdvice, type LiveSnapshot } from "../consultation";
 
 interface TranscriptPanelProps {
   live: LiveSnapshot | null;
-  liveError: string;
-  itemBusy: boolean;
-  onItemAction: (item: TrackedItem, status: GuidanceStatus) => void;
   workspace: SessionDetail;
   busy: BusyAction;
   highlightIds: string[];
@@ -19,9 +14,6 @@ interface TranscriptPanelProps {
   onTranscribe: () => void;
   onManualSave: (text: string) => Promise<boolean>;
   onDirtyChange: (dirty: boolean) => void;
-  guidanceFresh: boolean;
-  onGuidanceUpdate: (next: SessionDetail) => void;
-  onGuidanceLocate: (ids: string[]) => void;
 }
 
 function EmptyWaveform() {
@@ -46,74 +38,29 @@ export function TranscriptPanel({
   onTranscribe,
   onManualSave,
   onDirtyChange,
-  guidanceFresh,
-  onGuidanceUpdate,
-  onGuidanceLocate,
   live,
-  liveError,
-  itemBusy,
-  onItemAction,
 }: TranscriptPanelProps) {
   const transcript = workspace.transcript;
   const dialogue = workspace.dialogue?.transcript_id === transcript?.id ? workspace.dialogue : null;
   const liveRoles = live?.transcript?.id === transcript?.id && !workspace.confirmed_version
     ? live?.speaker_roles : undefined;
   const turns = new Map((dialogue?.turns ?? liveRoles ?? []).map((turn) => [turn.segment_id, turn]));
-  const assistant = live?.assistant;
-  const current =
-    assistant?.current?.transcript_revision === transcript?.revision
-      ? assistant?.current
-      : null;
-  const older =
-    !workspace.confirmed_version &&
-    !current &&
-    assistant?.enabled &&
-    assistant.available
-      ? assistant.previous
-      : null;
-  const shown = current || older;
-  const nativeBySentence = new Map<string, Advice[]>();
-  const order = new Map(transcript?.segments.map((s) => [s.id, s.seq]));
-  for (const suggestion of shown?.suggestions ?? []) {
-    const anchor = suggestion.sources
-      .filter((s) => order.has(s.id))
-      .sort((a, b) => b.seq - a.seq)[0];
-    if (anchor)
-      nativeBySentence.set(anchor.id, [
-        ...(nativeBySentence.get(anchor.id) || []),
-        suggestion,
-      ]);
+  const hintToneBySentence = new Map<string, "follow_up" | "verify">();
+  const segments = transcript?.segments ?? [];
+  const advice = visibleAdvice(live, workspace);
+  for (const suggestion of advice?.run.suggestions ?? []) {
+    const anchor = guidanceAnchor({ source_ids: suggestion.sources.map(source => source.id) }, segments);
+    if (anchor && hintToneBySentence.get(anchor) !== "verify") {
+      hintToneBySentence.set(anchor, suggestion.category === "follow_up" ? "follow_up" : "verify");
+    }
   }
   const rawGuidance = workspace.realtime?.guidance;
   const guidance = validGuidance(rawGuidance) ? rawGuidance : null;
-  const sentenceHints = new Map<string, GuidanceItem[]>();
-  let unlinkedCount = 0;
   for (const item of guidance?.items ?? []) {
-    const anchor = guidanceAnchor(item, transcript?.segments ?? []);
-    if (anchor)
-      sentenceHints.set(anchor, [...(sentenceHints.get(anchor) ?? []), item]);
-    else if (item.status === "open" || item.status === "asked") unlinkedCount++;
+    if (item.status !== "open" && item.status !== "asked") continue;
+    const anchor = guidanceAnchor(item, segments);
+    if (anchor && hintToneBySentence.get(anchor) !== "verify") hintToneBySentence.set(anchor, item.kind);
   }
-  const activeCount = (guidance?.items ?? []).filter(
-    (item) => item.status === "open" || item.status === "asked",
-  ).length;
-  const guidanceStatus = !rawGuidance
-    ? "问诊提醒未启用"
-    : !guidance
-      ? "问诊提醒暂不可用"
-      : !guidanceFresh
-        ? "提醒同步中"
-        : guidance.status === "failed"
-          ? "提醒更新失败，保留上次结果"
-          : guidance.status !== "ready" ||
-              guidance.transcript_revision !==
-                workspace.realtime?.transcript_revision
-            ? "正在分析新对话"
-            : unlinkedCount
-              ? `${unlinkedCount} 条提醒等待关联原句`
-              : activeCount
-                ? "提醒已标在对应原句下方"
-                : "暂无待处理提醒";
   const [follow, setFollow] = useState(true);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualText, setManualText] = useState("");
@@ -190,41 +137,6 @@ export function TranscriptPanel({
           重试中断的转写
         </button>
       )}
-      {!workspace.realtime && (
-        <div className="sentence-guidance-status" role="status">
-          <strong>会诊助手</strong>
-          <span>
-            {liveError ||
-              (!guidanceFresh
-                ? "正在同步"
-                : !assistant?.available || !assistant.enabled
-                  ? "未启用"
-                  : assistant.error?.message ||
-                    (workspace.latest_record
-                      ? "记录已确认"
-                      : older
-                        ? "基于较早转录，等待最新分析"
-                        : !assistant.worker_enabled
-                          ? "后台分析未启用"
-                          : assistant.pending || assistant.active_run_id
-                            ? "正在分析新对话"
-                            : current
-                              ? current.suggestions.length
-                                ? "提醒已标在原句下方"
-                                : "本轮无新增提醒"
-                              : "等待问诊内容"))}
-          </span>
-        </div>
-      )}
-      {workspace.realtime && (
-        <div className="sentence-guidance-status" role="status">
-          <strong>
-            {activeCount > 0 ? `${activeCount} 条问诊提醒` : "AI 问诊提醒"}
-          </strong>
-          <span>{guidanceStatus}</span>
-        </div>
-      )}
-
       {(!transcript && workspace.realtime) || (transcript?.state === "streaming" && !transcript.segments.length) ? (
         <div className="empty-panel">
           <EmptyWaveform />
@@ -321,11 +233,10 @@ export function TranscriptPanel({
         </div>
       ) : (
         <>
-          {transcript.provider === "manual" ? (
-            <p className="transcript-notice">
-              手动录入，未经过语音识别；无音频时间定位。
-            </p>
-          ) : transcript.notice && !(transcript.state === "final" && transcript.provider.startsWith("fun-asr:")) ? (
+          {transcript.notice &&
+          transcript.provider !== "manual" &&
+          transcript.provider !== "live-input" &&
+          !(transcript.state === "final" && transcript.provider.startsWith("fun-asr:")) ? (
             <p className="transcript-notice">{transcript.notice}</p>
           ) : null}
 
@@ -340,21 +251,12 @@ export function TranscriptPanel({
           >
             {transcript.segments.map((segment) => {
               const highlighted = highlightSet.has(segment.id);
-              const hints = sentenceHints.get(segment.id) ?? [];
-              const activeHints = hints.filter(
-                (item) => item.status === "open" || item.status === "asked",
-              );
-              const nativeHints = nativeBySentence.get(segment.id) ?? [];
-              const hintTone = nativeHints.some(item => item.category !== "follow_up") || activeHints.some(
-                (item) => item.kind === "verify",
-              )
-                ? "verify"
-                : "follow_up";
+              const hintTone = hintToneBySentence.get(segment.id);
               return (
                 <article
                   key={segment.id}
                   id={`segment-${segment.id}`}
-                  className={`segment${highlighted ? " highlighted" : ""}${activeHints.length || nativeHints.length ? ` segment-has-hint segment-hint-${hintTone}` : ""}`}
+                  className={`segment${highlighted ? " highlighted" : ""}${hintTone ? ` segment-has-hint segment-hint-${hintTone}` : ""}`}
                   data-highlighted={highlighted ? "true" : "false"}
                 >
                   <div className="segment-side">
@@ -373,82 +275,6 @@ export function TranscriptPanel({
                         <span className="badge badge-outline">识别中</span>
                       )}
                     </p>
-                    {hints.map((item) => (
-                      <ConsultationGuidance
-                        key={item.id}
-                        workspace={workspace}
-                        item={item}
-                        fresh={guidanceFresh}
-                        onUpdate={onGuidanceUpdate}
-                        onLocate={onGuidanceLocate}
-                      />
-                    ))}
-                    {nativeBySentence.get(segment.id)?.map((s) => {
-                      const item = live?.items.find((i) => i.id === s.item_id);
-                      const categories: Record<string, string> = {
-                        follow_up: "建议追问",
-                        clarification: "待核实",
-                        red_flag: "重要线索",
-                        examination: "检查参考",
-                        treatment: "治疗方向",
-                        diagnostic_consideration: "鉴别思路",
-                      };
-                      return (
-                        <aside
-                          key={s.id}
-                          className={`sentence-hint hint-${s.category === "follow_up" ? "follow_up" : "verify"}`}
-                        >
-                          <strong>
-                            {older ? "较早转录 · " : ""}
-                            {categories[s.category] || "会诊建议"} · {s.title}
-                          </strong>
-                          <h3>{s.suggestion}</h3>
-                          <p>{s.rationale}</p>
-                          {s.missing_information.length > 0 && (
-                            <p>待核实：{s.missing_information.join("、")}</p>
-                          )}
-                          {s.history_sources.map((h) => (
-                            <p key={h.field_key ?? h.label}>
-                              上次确认记录 · {h.confirmed_at.slice(0, 10)} · 第{" "}
-                              {h.version} 版 · {h.label}：{h.value}
-                            </p>
-                          ))}
-                          <div className="sentence-hint-actions">
-                            <button
-                              onClick={() =>
-                                onGuidanceLocate(s.sources.map((src) => src.id))
-                              }
-                            >
-                              核对 {s.sources.length} 句原文
-                            </button>
-                            {current && item && !workspace.latest_record && (
-                              <>
-                                <button
-                                  disabled={!guidanceFresh || itemBusy}
-                                  onClick={() => onItemAction(item, "asked")}
-                                >
-                                  标记已问
-                                </button>
-                                <button
-                                  disabled={!guidanceFresh || itemBusy}
-                                  onClick={() => onItemAction(item, "resolved")}
-                                >
-                                  已核实
-                                </button>
-                                <button
-                                  disabled={!guidanceFresh || itemBusy}
-                                  onClick={() =>
-                                    onItemAction(item, "dismissed")
-                                  }
-                                >
-                                  略过
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </aside>
-                      );
-                    })}
                   </div>
                 </article>
               );

@@ -452,7 +452,7 @@ awaiting_audio → audio_ready → transcribed → draft_ready → confirmed
 
 ## 7. 增量转录与实时临床助手（v0.3）
 
-新链路：最终识别句子 → 原文及版本落库 → 独立助手队列 → 千问分析 → 带引用的建议历史 → SSE / 轮询。问答助手仍负责查询当前会话事实，实时临床助手负责主动提出补问及诊疗思路，两者不会把推断自动写入病历。
+最终识别句子入库后，实时临床助手通过独立队列生成带引用的建议，网页通过 SSE 或轮询接收更新。医生也可在问答中查询事实或询问补问、鉴别、检查及治疗方向。已有问诊线索时，简单问候也会触发针对本次会诊的建议。诊疗推断由医生审核。
 
 ### 7.1 输入路径
 
@@ -518,7 +518,12 @@ awaiting_audio → audio_ready → transcribed → draft_ready → confirmed
   "category": "examination",
   "title": "核实体温和呼吸情况",
   "suggestion": "可结合实测体温及呼吸系统查体，判断后续检查是否有必要。",
-  "rationale": "原文提到咳嗽且否认发热，当前信息不足以确定病因。",
+  "rationale": "患者因咳嗽就诊，可先评估呼吸情况。患者否认发热。",
+  "limitations": "当前只有症状口述，尚无实测体温或查体结果。",
+  "evidence": [
+    {"segment_id": "<segment-id>", "kind": "clue", "quote": "咳嗽三天"},
+    {"segment_id": "<segment-id>", "kind": "counterpoint", "quote": "没有发热"}
+  ],
   "source_segment_ids": ["<segment-id>"],
   "sources": [{"id": "<segment-id>", "seq": 0, "speaker": "患者", "text": "咳嗽三天，没有发热。", "start_ms": 300, "end_ms": 2600}],
   "missing_information": ["年龄、基础病和查体结果"],
@@ -529,7 +534,15 @@ awaiting_audio → audio_ready → transcribed → draft_ready → confirmed
 
 类别为 `follow_up`（补问）、`clarification`（核对）、`diagnostic_consideration`（鉴别诊断思路）、`examination`（检查参考）、`treatment`（治疗方向）、`red_flag`（警示线索）。返回空数组表示本轮未生成建议，不能据此判断病情安全。
 
-每条建议必须引用本次输入中存在的原文 ID，并列出影响判断的缺失信息。服务器拒绝格式非法、跨会话或不存在的引用；这种校验不验证临床结论正确性。`medical_references_retrieved=false` 表示未接医学指南检索，原文引用支持病例线索，不是指南引用。提示词要求保留否定、主体和不确定性，不将未知信息默认正常；诊疗方向供医生评估，不自动处方、执行治疗或写入病历。
+新建议的 `evidence` 逐项标记引用用途。`clue` 为触发线索，`counterpoint` 为反向或限制信息，`context` 为相关背景。同一句可承载不同用途。服务端要求至少一个 `clue`，逐字检查 `quote` 是本次分析所引原句中的连续文本，并据此生成现有的 `source_segment_ids` 和 `sources` 字段。
+
+`rationale` 解释模型为何提出该建议，`limitations` 说明当前依据的局限，`missing_information` 列出影响判断的具体未知项。鉴别、检查、治疗和警示类建议必须提供 `limitations`。历史接口保留旧建议的原有引用，缺失的 `evidence` 和 `limitations` 分别默认为 `[]` 和 `null`。
+
+后端逐条校验同一轮建议，合格的建议继续发布。`metrics.suggestion_validation` 记录有变化的建议在原输出中的零起始序号、处理动作和原因代码。模型返回非空建议且全部校验失败时，本轮返回 `advice_invalid_response`。空数组仍表示本轮没有建议。
+
+警示的触发引文按原句语境复核。遇到明确否定、疑问或无法确认病史主体时，后端将该建议降级为「待核实」。旧警示再次作为当前或较早结果返回时也按该规则检查，历史接口保留原始分析。补问或核对建议的 `existing_item_id` 与 `topic_key` 冲突时，后端使用主题键查找或建立事项。
+
+服务端校验引文是否来自对应原句。引用用途和临床推理仍须由医生核对。`medical_references_retrieved=false` 表示未接医学指南检索。诊疗方向供医生评估，不自动处方、执行治疗或写入病历。
 
 新句子到达时，旧分析只能成为 `previous`，界面必须标记“基于较早转录，待更新”，不能作为当前结论；下一轮只分析合并后的最新版本。关闭助手或病历确认后，迟到结果不能恢复成当前建议。关闭不能撤销已经发出的上游请求，该请求的用量仍记录。租约过期的分析标记中断，不自动为同一快照重复调用；可手动重试或等待新增文本。
 
@@ -613,6 +626,8 @@ Invoke-RestMethod "$baseUri/sessions/$sid/usage" | ConvertTo-Json -Depth 8
 
 **复诊的时间范围。** previous_record 是同一患者在本次会话创建前已确认的最近一次就诊，包含 session_id、record_id、version、visit_started_at、confirmed_at 和带原文来源的五字段。草稿及其他患者记录不参与。comparisons 逐字段对照历史和已保存的本次草稿。awaiting_draft 表示等待本次草稿，not_mentioned 表示本次未提及，same_text 和 different_text 只比较文本；病情好转或恶化须由医生判断。编辑或确认本次草稿后重新读取摘要。
 
+进行中的复诊还可返回 `prior_visit_for_review`，供医生查阅同一档案中较新的上次草稿，或本次开始后才确认的上次病历。该对象含就诊时间、原会话 ID、五字段及该次勾选“下次随访”的待办标题。`confirmed_at` 为空表示仍待审核。工作台提供打开原会话的入口。助手历史引用和可跨次处理的事项继续使用本次开始时已确认的病历范围。
+
 **事项操作。** status 接受 open（待核实）、asked（已问待答）、resolved（已解决）、dismissed（已忽略）。carry_forward 是独立布尔值，已结或忽略时自动关闭。可以用 result 记录“患者记不清”或“已核对报告”。动作保留 actor、session_id、revision、时间与处理结果。本机原型由客户端填写 actor。确认病历后不能在该次会话中修改事项，仍待随访的事项从下一次就诊处理。
 
 **当前与历史依据。** 本次 suggestions[].sources 引用当前转录；history_sources 指向历史 session_id、record_id、version、field_key、value 和 confirmed_at。历史五字段及其原句可从 previous_record.fields 或旧会话的 /record 读取。只有补问与核对生成可处理 item_id，旧数据和其他类别可为 null。前端按 item_id 处理和去重；单轮建议 id 仅用于定位历史。医生处理后 /assistant/advice 的 current 和新的 SSE 快照都会过滤该条主动提示，/assistant/advice/history 保留分析时的结果。
@@ -646,12 +661,14 @@ Invoke-RestMethod "$baseUri/sessions/$sid/usage" | ConvertTo-Json -Depth 8
 | GET | `/sessions/{id}/live/snapshot` | SSE 断线后的完整快照回退 |
 | POST | `/sessions/{id}/transcript/stream/complete` | 按当前 `expected_revision` 结束转写，然后重新读会话详情 |
 | GET | `/sessions/{id}/assistant/questions?limit=50&offset=0` | 读取问答历史，后端按创建时间倒序，前端反转展示 |
-| POST | `/sessions/{id}/assistant/questions` | 同步查询当前记录，正文 `{"question":"当前记录中的过敏信息是什么？"}` |
+| POST | `/sessions/{id}/assistant/questions` | 查询记录或请求会诊建议，正文示例 `{"question":"根据当前记录，下一步应重点追问什么？"}` |
 | GET | `/sessions/{id}/assistant/questions/{turn_id}` | 查看单条历史回答 |
 
 问答 POST 的问题不能为空，最多 2000 字符；请求头沿用认证与 CSRF，另带 `Idempotency-Key`。成功返回 `id/session_id/question/status/answers/context_version/provider/is_mock/created_at/notice`。状态为 `answered / insufficient / out_of_scope`，后两种返回空 answers，直接显示 notice，不能伪造回答。每条答案包含纯文本 `text` 和 `sources`；来源为 `kind=segment` 时包含 `segment_id/text`，为 `kind=field` 时包含 `field_key/label/value/origin`。前端用实际段落 ID 定位原句，字段来源打开病历抽屉。
 
-`context_version` 包含转录 ID、revision、state、record_kind（transcript/draft/confirmed）、draft_revision、confirmed_version 等；这是一条回答引用的保存版本，后续记录变化不会改写历史答案。回答期间原文或病历变化时，后端拒绝保存过时答案并返回 409 `assistant_context_changed` 或 `job_input_changed`；页面保留问题，不自动反复收费重试。`operation_in_progress` 表示任务仍在执行，重试相同问题保留幂等键。后端已记录失败或中断的问答任务会在错误正文中返回 `job_status`（`failed` 或 `interrupted`）。医生再次提交时使用新幂等键；网络超时、网关错误等结果未知的请求沿用原键。问答依据包含说话人整理结果时，`context_version.dialogue_id` 标识该版本。已确认记录允许只读问答。现有问答接口没有多轮对话上下文参数，每条问题均独立查询本次记录。
+`context_version` 包含转录 ID、revision、state、record_kind（transcript/draft/confirmed）、draft_revision、confirmed_version 等，标识提问所用的保存版本。模型回答期间，同一实时转录单纯追加原句或结束接收时，可以保存基于原版本的答案。原有证据、病历或角色整理发生变化时返回 409 `assistant_context_changed`。任务开始前的版本冲突仍返回 409 `job_input_changed`。页面在冲突时保留问题，供医生重新提交。`operation_in_progress` 表示任务仍在执行，重试相同问题保留幂等键。后端已记录失败或中断的问答任务会在错误正文中返回 `job_status`（`failed` 或 `interrupted`）。医生再次提交时使用新幂等键。网络超时、网关错误等结果未知的请求沿用原键。问答依据包含说话人整理结果时，`context_version.dialogue_id` 标识该版本。已确认记录允许只读问答。每条问题均独立查询本次记录。
+
+AI 问答板块在对话上方展示实时快照中的主动建议。建议与问答分别保留引用和版本，可分别定位原句。转录版本推进时，较早建议和既有回答分别标出所用版本。
 
 实时入口已实现，但接收的是**外部识别后的最终文字**。不能把 `transcript/stream` 理解为浏览器麦克风录音、音频 WebSocket 或 ESP32 原始片段上传接口。设备需绑定会话 ID，遵守第 7 节的连续 seq、request_id 幂等及版本冲突规则；结束前应停止采集并确认最后批次已提交。可选 `/sessions/realtime` 网关仍为提案。
 

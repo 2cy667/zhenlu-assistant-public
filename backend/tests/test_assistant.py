@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 
 import httpx
+import pytest
 
 from app.providers.assistant import AssistantResult, QwenAssistantProvider
 from app.providers.qwen_client import QwenJsonClient
+from tests.test_live_transcript import append, new_stream
 
 
 def prepare(client):
@@ -40,12 +42,22 @@ def test_record_answers_keep_version_and_doctor_source(client):
     assert client.get(f"/api/sessions/{other}/assistant/questions/{answer['id']}").status_code == 404
 
 
-def test_unknown_questions_and_treatment_do_not_produce_facts(client):
+@pytest.mark.parametrize("question", ["你好", "建议吃什么药治疗？"])
+def test_session_suggestions_link_to_their_clinical_basis(client, question):
+    sid = prepare(client)
+    response = client.post(f"/api/sessions/{sid}/assistant/questions", json={"question": question})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "answered"
+    assert result["answers"][0]["sources"][0]["id"] == "field:allergy_history"
+
+
+def test_missing_facts_and_unrelated_questions(client):
     sid = prepare(client)
     url = f"/api/sessions/{sid}/assistant/questions"
     missing = client.post(url, json={"question": "工作单位是什么？"}).json()
     assert missing["status"] == "insufficient" and missing["answers"] == []
-    outside = client.post(url, json={"question": "建议吃什么药治疗？"}).json()
+    outside = client.post(url, json={"question": "其他患者在吃什么药？"}).json()
     assert outside["status"] == "out_of_scope" and outside["answers"] == []
     assert client.post(url, json={"question": "   "}).status_code == 422
 
@@ -97,3 +109,37 @@ def test_answer_against_changed_record_is_not_saved(client):
     assert response.status_code == 409 and response.json()["code"] == "assistant_context_changed"
     assert client.get(f"/api/sessions/{sid}/assistant/questions").json()["items"] == []
     assert client.get(f"/api/sessions/{sid}").json()["draft"]["revision"] == 3
+
+
+@pytest.mark.parametrize("complete_stream", [False, True])
+def test_live_question_keeps_its_evidence_when_transcript_advances(client, complete_stream):
+    sid = new_stream(client)
+    first = append(client, sid, text="患者：咳嗽三天。").json()
+    url = f"/api/sessions/{sid}/assistant/questions"
+    calls = []
+
+    class InProgress:
+        name = "streaming-assistant"
+        is_mock = True
+
+        def answer(self, question, context):
+            calls.append(context["version"]["transcript_revision"])
+            addition = append(client, sid, revision=1, seq=1, text="患者：昨晚没有发热。")
+            assert addition.status_code == 200, addition.text
+            if complete_stream:
+                closed = client.post(f"/api/sessions/{sid}/transcript/stream/complete", json={"expected_revision": 2})
+                assert closed.status_code == 200, closed.text
+            evidence, = context["evidence"]
+            return AssistantResult("answered", ({"text": "当时记录为咳嗽三天。", "evidence_ids": [evidence["id"]]},))
+
+    client.app.state.assistant_provider = InProgress()
+    payload = {"question": "咳嗽持续多久？"}
+    headers = {"Idempotency-Key": "live-question"}
+    response = client.post(url, json=payload, headers=headers)
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer["context_version"]["transcript_revision"] == first["revision"]
+    assert answer["context_version"]["transcript_state"] == "streaming"
+    assert answer["answers"][0]["sources"][0]["segment_id"] == first["segments"][0]["id"]
+    assert client.post(url, json=payload, headers=headers).json() == answer
+    assert calls == [1]

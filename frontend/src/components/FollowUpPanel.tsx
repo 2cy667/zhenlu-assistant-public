@@ -10,7 +10,7 @@ import {
   type TrackedItem,
 } from "../consultation";
 import type { GuidanceStatus, SessionDetail } from "../types";
-import { errorMessage } from "../utils";
+import { errorMessage, formatShortDateTime } from "../utils";
 import { PatientPicker } from "./PatientPicker";
 import { SpeakerChip } from "./SpeakerChip";
 
@@ -29,6 +29,7 @@ export function FollowUpPanel({
   refresh,
   onUpdate,
   onAction,
+  onOpenSession,
   onDirtyChange,
 }: {
   session: SessionDetail;
@@ -38,6 +39,7 @@ export function FollowUpPanel({
   disabled: boolean;
   refresh: () => void;
   onUpdate: (s: SessionDetail) => void;
+  onOpenSession: (id: string) => void;
   onDirtyChange: (dirty: boolean) => void;
   onAction: (
     i: TrackedItem,
@@ -91,6 +93,8 @@ export function FollowUpPanel({
     }
   }
   const previous = summary?.previous_record;
+  const review = summary?.prior_visit_for_review;
+  const items = live?.items ?? summary?.pending_items;
   const locked = disabled || busy;
   const unsaved = Boolean(
     title.trim() ||
@@ -100,10 +104,10 @@ export function FollowUpPanel({
   useEffect(() => onDirtyChange(unsaved), [unsaved, onDirtyChange]);
   return (
     <section className="card follow-up-panel">
-      <details>
+      <details open={Boolean(previous || review)}>
         <summary>
           复诊回顾与随访事项
-          {live?.items.length ? `（${live.items.length}）` : ""}
+          {items?.length ? `（${items.length}）` : ""}
         </summary>
         {loadError && (
           <p role="alert">
@@ -165,11 +169,32 @@ export function FollowUpPanel({
             })}
           </>
         ) : (
-          summary && <p>此次就诊前没有已确认的病历。</p>
+          summary && !review && <p>本次问诊开始时，该档案还没有已确认的病历。</p>
+        )}
+        {review && (
+          <section>
+            <h3>{review.confirmed_at ? "上次病历 · 本次开始后确认" : "上次病历草稿 · 待医生确认"}</h3>
+            <p>{formatShortDateTime(review.visit_started_at)} 就诊。以下内容供回顾，本次助手仅引用问诊开始时已确认的记录。</p>
+            <dl>
+              {review.fields.map((field) => (
+                <div key={field.key}><dt>{field.label}</dt><dd>{field.value}</dd></div>
+              ))}
+            </dl>
+            {review.follow_up_titles.length > 0 && (
+              <>
+                <h4>上次留下的随访事项</h4>
+                <ul>{review.follow_up_titles.map((title, index) => <li key={index}>{title}</li>)}</ul>
+              </>
+            )}
+            <button type="button" className="btn btn-secondary btn-small"
+              onClick={() => onOpenSession(review.session_id)}>
+              {review.confirmed_at ? "查看上次问诊" : "前往上次问诊审核草稿"}
+            </button>
+          </section>
         )}
         <h3>会诊事项</h3>
-        {live && !live.items.length && <p>暂无事项。</p>}
-        {live?.items.map((i) => (
+        {items && !items.length && <p>暂无事项。</p>}
+        {items?.map((i) => (
           <div className="follow-up-item" key={i.id}>
             <strong>{i.title}</strong> · {labels[i.status]}{" "}
             {i.origin_session_id !== session.id ? "· 上次随访" : ""}{" "}

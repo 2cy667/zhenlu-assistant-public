@@ -81,10 +81,25 @@ class FieldComparisonOut(BaseModel):
     current_sources: list[SegmentOut]
 
 
+class ReviewFieldOut(BaseModel):
+    key: str
+    label: str
+    value: str
+
+
+class PriorVisitReviewOut(BaseModel):
+    session_id: str
+    visit_started_at: str
+    confirmed_at: str | None
+    fields: list[ReviewFieldOut]
+    follow_up_titles: list[str]
+
+
 class FollowUpSummaryOut(BaseModel):
     session_id: str
     patient_id: str | None
     previous_record: PriorRecordOut | None
+    prior_visit_for_review: PriorVisitReviewOut | None
     pending_items: list[ItemOut]
     comparisons: list[FieldComparisonOut]
 
@@ -99,6 +114,13 @@ class HistorySourceOut(BaseModel):
     value: str
 
 
+class AdviceEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    segment_id: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    kind: Literal["clue", "counterpoint", "context"]
+    quote: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+
+
 class AdviceSuggestionOut(BaseModel):
     id: str
     item_id: str | None = None
@@ -106,6 +128,8 @@ class AdviceSuggestionOut(BaseModel):
     title: str
     suggestion: str
     rationale: str
+    limitations: str | None = None
+    evidence: list[AdviceEvidence] = Field(default_factory=list)
     source_segment_ids: list[str]
     sources: list[SegmentOut]
     history_sources: list[HistorySourceOut] = Field(default_factory=list)

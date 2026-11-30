@@ -45,7 +45,7 @@ export function validGuidance(value: unknown): value is ConsultationGuidance {
 }
 
 // An anchor is display context, not evidence. Do not attach orphans to unrelated sentences.
-export function guidanceAnchor(item: GuidanceItem, segments: TranscriptSegment[]): string | null {
+export function guidanceAnchor(item: Pick<GuidanceItem, "anchor_segment_id" | "source_ids">, segments: TranscriptSegment[]): string | null {
   if (item.anchor_segment_id && segments.some(s => s.id === item.anchor_segment_id)) return item.anchor_segment_id;
   const sources = segments.filter(s => item.source_ids.includes(s.id));
   return sources.reduce<TranscriptSegment | null>((latest, s) => !latest || s.seq > latest.seq ? s : latest, null)?.id ?? null;

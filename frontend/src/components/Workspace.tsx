@@ -1,4 +1,5 @@
 import { AssistantChat } from "./AssistantChat";
+import { AssistantAdvice } from "./AssistantAdvice";
 import { LiveTranscriptControl } from "./LiveTranscriptControl";
 import { RealtimeStatus } from "./RealtimeStatus";
 import { Modal } from "./Modal";
@@ -42,6 +43,7 @@ interface WorkspaceProps {
   onBusyChange: (busy: boolean) => void;
   notify: (tone: ToastTone, message: string) => void;
   onWorkspaceUpdated: (workspace: SessionDetail) => void;
+  onOpenSession: (id: string) => void;
   onDirtyChange: (dirty: boolean) => void;
 }
 
@@ -53,6 +55,7 @@ export function Workspace({
   onBusyChange,
   notify,
   onWorkspaceUpdated,
+  onOpenSession,
   onDirtyChange,
 }: WorkspaceProps) {
   const live = useLiveConsultation(saved.id, !saved.realtime);
@@ -365,6 +368,7 @@ export function Workspace({
             refresh={live.refresh}
             onUpdate={onWorkspaceUpdated}
             onAction={actOnItem}
+            onOpenSession={onOpenSession}
             onDirtyChange={setFollowUpDirty}
           />
           {workspace.transcript &&
@@ -451,7 +455,7 @@ export function Workspace({
 
       <div className="review-tabs" role="group" aria-label="工作台视图">
         {[
-          ["transcript", "问诊与提醒"],
+          ["transcript", "问诊转写"],
           ["chat", "AI 问答"],
         ].map(([key, title]) => (
           <button
@@ -484,16 +488,31 @@ export function Workspace({
             onTranscribe={handleTranscribe}
             onManualSave={handleManualTranscript}
             onDirtyChange={setManualDirty}
-            guidanceFresh={workspace.realtime ? realtimeFresh : live.fresh}
             live={live.snapshot}
-            liveError={live.error}
-            itemBusy={itemBusy || deviceDisconnected || !!busy}
-            onItemAction={(item, status) => void actOnItem(item, status)}
-            onGuidanceUpdate={onWorkspaceUpdated}
-            onGuidanceLocate={locateSentences}
           />
         </div>
-        <AssistantChat key={workspace.id} workspace={workspace} disabled={deviceDisconnected || !!busy} draftDirty={draftDirty} onBusyChange={setChatBusy} onDirtyChange={setChatDirty} onLocate={locateSentences} onOpenDraft={openDraft} />
+        <AssistantChat
+          key={workspace.id}
+          workspace={workspace}
+          disabled={deviceDisconnected || !!busy}
+          draftDirty={draftDirty}
+          onBusyChange={setChatBusy}
+          onDirtyChange={setChatDirty}
+          onLocate={locateSentences}
+          onOpenDraft={openDraft}
+          liveAdvice={
+            <AssistantAdvice
+              workspace={workspace}
+              live={live.snapshot}
+              fresh={workspace.realtime ? realtimeFresh : live.fresh}
+              error={live.error}
+              itemBusy={itemBusy || deviceDisconnected || !!busy}
+              onItemAction={(item, status) => void actOnItem(item, status)}
+              onUpdate={onWorkspaceUpdated}
+              onLocate={locateSentences}
+            />
+          }
+        />
       </div>
       <Modal open={!!draftView && !sourceOpen && !exportOpen} initialFocusId={draftView?.field && `draft-label-${draftView.field}`} className="draft-dialog" title="病历草稿与审核" subtitle="收起后保留本次未保存输入，确认后才能导出正式病历。" onClose={() => setDraftView(null)} closeDisabled={!!busy}>
         <DraftPanel
