@@ -553,6 +553,7 @@ function AppWorkspace({
                 workspace={workspace}
                 notify={notify}
                 onWorkspaceUpdated={updated}
+                onOpenSession={open}
                 onDirtyChange={setDirty}
                 onBusyChange={setBusy}
                 deviceDisconnected={disconnected}

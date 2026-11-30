@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiRequestError } from "../api";
 import { answerIsOlder, askQuestion, listAnswers, type AssistantTurn } from "../assistant";
 import type { SessionDetail } from "../types";
@@ -12,10 +12,10 @@ interface Props {
   onDirtyChange: (dirty: boolean) => void;
   onLocate: (ids: string[]) => void;
   onOpenDraft: (field?: string) => void;
+  liveAdvice: ReactNode;
 }
-const starters = ["概括本次问诊的主要症状", "当前记录中的过敏信息是什么？", "有哪些信息尚未明确？"];
 
-export function AssistantChat({ workspace, disabled, draftDirty, onBusyChange, onDirtyChange, onLocate, onOpenDraft }: Props) {
+export function AssistantChat({ workspace, disabled, draftDirty, onBusyChange, onDirtyChange, onLocate, onOpenDraft, liveAdvice }: Props) {
   const [turns, setTurns] = useState<AssistantTurn[]>([]);
   const [question, setQuestion] = useState("");
   const [sending, setSending] = useState(false);
@@ -50,7 +50,9 @@ export function AssistantChat({ workspace, disabled, draftDirty, onBusyChange, o
       .finally(() => { if (!abort.signal.aborted) setLoading(false); });
     return () => abort.abort();
   }, [workspace.id, reload]);
-  useEffect(() => { if (follow.current && list.current) list.current.scrollTop = list.current.scrollHeight; }, [turns, sending]);
+  useEffect(() => {
+    if ((turns.length || sending) && follow.current && list.current) list.current.scrollTop = list.current.scrollHeight;
+  }, [turns, sending]);
   async function older() {
     if (loading) return;
     setLoading(true); setHistoryError("");
@@ -95,12 +97,13 @@ export function AssistantChat({ workspace, disabled, draftDirty, onBusyChange, o
     }
   }
   return <section className="card assistant-chat" aria-label="AI 问答">
-    <header className="card-header"><div className="heading-row"><span className="assistant-monogram" aria-hidden="true">AI</span><div><h2>AI 问答</h2><p>围绕本次问诊，随时查询与整理</p></div></div><span className="badge badge-outline">当前会话</span></header>
-    <div className="chat-messages" ref={list} onScroll={() => { const el = list.current; if (el) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
+    <header className="card-header"><div className="heading-row"><span className="assistant-monogram" aria-hidden="true">AI</span><h2>AI 问答</h2></div><span className="badge badge-outline">当前会话</span></header>
+    <div className="chat-content" ref={list} onScroll={() => { const el = list.current; if (el) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
+      {liveAdvice}
+      <div className="chat-messages">
       {more && <button className="text-btn chat-history" disabled={loading || sending} onClick={() => void older()}>查看更早问答</button>}
       {loading && <p className="chat-status" role="status">正在读取问答记录…</p>}
       {historyError && <div className="chat-error" role="alert"><p>{historyError}</p><button className="text-btn" disabled={sending} onClick={() => setReload(n => n + 1)}>重新读取记录</button></div>}
-      {!loading && !historyError && !turns.length && !sending && <div className="chat-welcome"><span className="chat-welcome-symbol" aria-hidden="true">AI</span><h3>把查找交给助手</h3><p>汇总症状、核对记录中的信息，<br />回答可展开查看原文依据。</p><div className="chat-starters">{starters.map(text => <button key={text} disabled={disabled} onClick={() => { setQuestion(text); input.current?.focus(); }}>{text}<span aria-hidden="true">↗</span></button>)}</div></div>}
       {turns.map(turn => <article className="chat-turn" key={turn.id}>
         <div className="chat-user"><span className="chat-speaker">医生</span><p>{turn.question}</p></div>
         <div className="chat-assistant"><span className="chat-speaker">诊录助手{turn.is_mock ? " · 模拟回答" : ""}</span><div className="chat-answer">
@@ -109,6 +112,7 @@ export function AssistantChat({ workspace, disabled, draftDirty, onBusyChange, o
         </div></div>
       </article>)}
       {sending && <div className="chat-turn"><div className="chat-user"><span className="chat-speaker">医生</span><p>{question}</p></div><p className="chat-status" role="status"><span className="spinner" aria-hidden="true" /> 正在查阅本次问诊记录…</p></div>}
+      </div>
     </div>
     <form className="chat-composer" onSubmit={e => { e.preventDefault(); void send(); }}>
       {error && <p className="field-error" role="alert">{error}</p>}
@@ -116,7 +120,7 @@ export function AssistantChat({ workspace, disabled, draftDirty, onBusyChange, o
       <label className="sr-only" htmlFor="assistant-question">向 AI 提问</label>
       <textarea id="assistant-question" ref={input} value={question} maxLength={2000} rows={3} disabled={sending || disabled || locallyLocked} onChange={e => setQuestion(e.target.value)} placeholder={workspace.transcript?.segments.length ? "输入问题，例如：患者提到了哪些用药？" : "等待问诊文字到达后，即可提问"} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
       <div className="chat-compose-footer"><span>Enter 发送 · Shift + Enter 换行</span><button className="btn btn-primary btn-small" disabled={disabled || locallyLocked || sending || loading || !!historyError || !question.trim() || !workspace.transcript?.segments.length}>{sending ? "回答中…" : "发送 ↑"}</button></div>
-      <p className="chat-scope">仅查询本次已保存记录，回答供医生核对。</p>
+      <p className="chat-scope">可查询本次记录，或询问下一步诊疗建议。建议供医生评估。</p>
     </form>
   </section>;
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { updateGuidance, validGuidance } from "../guidance";
+import { guidanceAnchor, updateGuidance, validGuidance } from "../guidance";
 import { ApiRequestError } from "../api";
 import type { GuidanceItem, GuidanceStatus, SessionDetail } from "../types";
 import { errorMessage } from "../utils";
@@ -12,7 +12,6 @@ interface Props {
   onLocate: (ids: string[]) => void;
 }
 
-// Rendered inside the associated sentence, never in a separate panel.
 export function ConsultationGuidance({ workspace, item, fresh, onUpdate, onLocate }: Props) {
   const raw = workspace.realtime?.guidance;
   const g = validGuidance(raw) ? raw : null;
@@ -22,7 +21,9 @@ export function ConsultationGuidance({ workspace, item, fresh, onUpdate, onLocat
   const active = item.status === "open" || item.status === "asked";
   const stale = !!g && g.transcript_revision !== workspace.realtime?.transcript_revision;
   const locked = !fresh || stale || g?.status !== "ready" || workspace.draft?.status === "confirmed";
-  const sources = item.source_ids.filter(id => workspace.transcript?.segments.some(s => s.id === id));
+  const segments = workspace.transcript?.segments ?? [];
+  const sources = item.source_ids.filter(id => segments.some(s => s.id === id));
+  const anchor = guidanceAnchor(item, segments);
   async function act(status: GuidanceStatus) {
     if (inFlight.current || locked || !g) return;
     inFlight.current = true; setPending(true); setError("");
@@ -31,7 +32,9 @@ export function ConsultationGuidance({ workspace, item, fresh, onUpdate, onLocat
     finally { inFlight.current = false; if (mounted.current) setPending(false); }
   }
   const actions = <div className="sentence-hint-actions">
-    {sources.length > 1 && <button className="hint-evidence" onClick={() => onLocate(sources)}>对照 {sources.length} 句原文</button>}
+    {sources.length > 0
+      ? <button type="button" className="hint-evidence" onClick={() => onLocate(sources)}>{sources.length === 1 ? "定位原句" : `对照 ${sources.length} 句原文`}</button>
+      : anchor && <button type="button" className="hint-evidence" onClick={() => onLocate([anchor])}>查看关联原句</button>}
     {active ? <>
       {item.kind === "follow_up" && item.status === "open" && <button disabled={locked || pending} onClick={() => void act("asked")}>标记已问</button>}
       {(item.kind === "verify" || item.status === "asked") && <button disabled={locked || pending} onClick={() => void act("resolved")}>已核实</button>}

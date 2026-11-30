@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.errors import ApiError
 from app.constants import UNMENTIONED
 from app.follow_up_schemas import ItemCreate, ItemUpdate
-from app.models import AdvisorRun, AdvisorState, ConfirmedRecord, ConsultationItem, ConsultationSession, ItemAction
+from app.models import AdvisorRun, AdvisorState, ConfirmedRecord, ConsultationItem, ConsultationSession, ItemAction, RecordDraft
 from app.serializers import confirmed_record_dict, draft_dict, iso_utc
 from app.services.advice_state import lock_session
 from app.services.session_service import ensure_editable
@@ -85,6 +85,34 @@ def list_items(db: Session, session: ConsultationSession, *, advisor_enabled: bo
                            if i.origin == "doctor" or i.revision > 1 or i.id in current))
 
 
+def prior_visit_for_review(db: Session, session: ConsultationSession, previous: dict | None) -> dict | None:
+    """Show the doctor a newer prior visit that was not confirmed at intake."""
+    if not session.patient_id or session.confirmed_version:
+        return None
+    query = (select(RecordDraft, ConsultationSession.created_at)
+             .join(ConsultationSession, ConsultationSession.id == RecordDraft.session_id)
+             .where(ConsultationSession.patient_id == session.patient_id,
+                    ConsultationSession.created_at < session.created_at))
+    if previous:
+        previous_start = (select(ConsultationSession.created_at)
+                          .where(ConsultationSession.id == previous["session_id"]).scalar_subquery())
+        query = query.where(ConsultationSession.created_at > previous_start)
+    row = db.execute(query.order_by(ConsultationSession.created_at.desc(), ConsultationSession.id).limit(1)).first()
+    if row is None:
+        return None
+    draft, started = row
+    record = db.scalar(select(ConfirmedRecord).where(ConfirmedRecord.session_id == draft.session_id)
+                       .order_by(ConfirmedRecord.version.desc()).limit(1))
+    fields = confirmed_record_dict(record)["fields"] if record else [
+        {"key": field.field_key, "label": field.label, "value": field.value} for field in draft.fields]
+    titles = db.scalars(select(ConsultationItem.title).where(
+        ConsultationItem.origin_session_id == draft.session_id, ConsultationItem.carry_forward.is_(True),
+        ConsultationItem.status.in_(OPEN)).order_by(ConsultationItem.created_at, ConsultationItem.id)).all()
+    return {"session_id": draft.session_id, "visit_started_at": iso_utc(started),
+            "confirmed_at": iso_utc(record.confirmed_at) if record else None,
+            "fields": fields, "follow_up_titles": titles}
+
+
 def follow_up_summary(db: Session, session: ConsultationSession) -> dict:
     carried = scoped_items(session).where(ConsultationItem.origin_session_id != session.id,
                                          ConsultationItem.carry_forward.is_(True), ConsultationItem.status.in_(OPEN))
@@ -105,6 +133,7 @@ def follow_up_summary(db: Session, session: ConsultationSession) -> dict:
                             "current_value": field["value"] if field else None, "state": state,
                             "current_sources": field["sources"] if field else []})
     return {"session_id": session.id, "patient_id": session.patient_id, "previous_record": previous,
+            "prior_visit_for_review": prior_visit_for_review(db, session, previous),
             "comparisons": comparisons,
             "pending_items": item_dicts(db, db.scalars(carried))}
 

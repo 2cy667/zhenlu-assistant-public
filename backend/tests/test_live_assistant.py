@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
-from app.models import AdvisorState, TranscriptSegment, utcnow
+from app.models import AdvisorRun, AdvisorState, TranscriptSegment, utcnow
 from app.providers.clinical_advisor import AdvisorResult
 from app.providers.dialogue import DialogueResult, QwenDialogueProvider, explicit_role
 from app.providers.qwen_client import DraftProviderError, QwenJsonClient
@@ -39,8 +39,10 @@ class RecordingAdvisor:
         return AdvisorResult(({
             "category": "examination", "title": "核实发热线索",
             "topic_key": None, "existing_item_id": None, "history_field_keys": [],
-            "suggestion": "可核实体温并结合查体评估。", "rationale": "当前有咳嗽描述，病因仍需核实。",
-            "source_segment_ids": [context["segments"][0]["id"]],
+            "suggestion": "可核实体温并结合查体评估。", "rationale": "当前有症状描述。",
+            "limitations": "仅凭当前转录无法判断病因。",
+            "evidence": [{"segment_id": context["segments"][0]["id"], "kind": "clue",
+                          "quote": context["segments"][0]["text"][:100]}],
             "missing_information": ["当前转录未记录实测体温"],
         },), {"model": "test", "usage": {"prompt_tokens": 100, "completion_tokens": 20},
               "estimated_cost_cny": 0.01, "cost_status": "estimated"})
@@ -224,6 +226,10 @@ def test_advice_sources_are_session_scoped_and_do_not_modify_record(advisor_clie
     suggestion = result["suggestions"][0]
     assert suggestion["basis_kind"] == "model_reasoning"
     assert suggestion["sources"][0]["text"] == "患者：咳嗽三天。"
+    assert suggestion["evidence"] == [{"segment_id": suggestion["source_segment_ids"][0],
+                                        "kind": "clue", "quote": "患者：咳嗽三天。"}]
+    assert suggestion["limitations"] == "仅凭当前转录无法判断病因。"
+    assert client.get(f"/api/sessions/{sid}/live/snapshot").json()["assistant"]["current"]["suggestions"] == [suggestion]
     assert "私有内容" not in json.dumps(advisor.calls, ensure_ascii=False)
     assert "patient_name" not in advisor.calls[0]
     assert client.get(f"/api/sessions/{sid}").json()["draft"] is None
@@ -232,6 +238,122 @@ def test_advice_sources_are_session_scoped_and_do_not_modify_record(advisor_clie
     with client.app.state.db.session_factory() as db:
         control_advisor(db, sid)
     assert claim_advice(client.app, sid) is None
+
+
+def test_saved_advice_without_evidence_details_still_loads(advisor_client):
+    client, _ = advisor_client
+    sid = new_stream(client)
+    append(client, sid)
+    rid, _ = analyze(client, sid)
+    with client.app.state.db.session_factory() as db:
+        run = db.get(AdvisorRun, rid)
+        run.suggestions = [{key: value for key, value in suggestion.items() if key not in {"evidence", "limitations"}}
+                           for suggestion in run.suggestions]
+        db.commit()
+    old_suggestion = history(client, sid)[0]["suggestions"][0]
+    assert old_suggestion["evidence"] == [] and old_suggestion["limitations"] is None
+    assert old_suggestion["sources"][0]["text"] == "患者：咳嗽三天。"
+    assert status(client, sid)["current"]["suggestions"] == [old_suggestion]
+
+
+def test_run_publishes_valid_advice_and_records_rejected_items(advisor_client, monkeypatch):
+    client, advisor = advisor_client
+    original = advisor.suggest
+
+    def mock_suggestions(context):
+        result = original(context)
+        base = result.suggestions[0]
+        s0, s1 = context["segments"]
+        return AdvisorResult((
+            {**base, "category": "red_flag", "title": "核实胸痛",
+             "evidence": [{"segment_id": s0["id"], "kind": "clue", "quote": "胸痛"}]},
+            {**base, "category": "red_flag", "title": "核实呼吸情况",
+             "evidence": [{"segment_id": s1["id"], "kind": "clue", "quote": "呼吸费力"}]},
+            {**base, "evidence": [{"segment_id": s1["id"], "kind": "clue", "quote": "修改过的原话"}]},
+        ), result.metadata)
+
+    monkeypatch.setattr(advisor, "suggest", mock_suggestions)
+    sid = new_stream(client)
+    assert append(client, sid, text="患者：没有胸痛。").status_code == 200
+    assert append(client, sid, revision=1, seq=1, text="医生：查体时看到患者呼吸费力。").status_code == 200
+    analyze(client, sid)
+
+    run = status(client, sid)["current"]
+    assert run["status"] == "succeeded"
+    clarification, warning = run["suggestions"]
+    assert clarification["category"] == "clarification" and clarification["item_id"]
+    assert clarification["evidence"][0]["quote"] == "患者：没有胸痛。"
+    assert warning["category"] == "red_flag" and warning["title"] == "核实呼吸情况"
+    assert run["metrics"]["suggestion_validation"] == [
+        {"index": 0, "action": "downgraded", "code": "red_flag_needs_verification"},
+        {"index": 2, "action": "discarded", "code": "evidence_quote_mismatch"},
+    ]
+    assert run["metrics"]["usage"]["prompt_tokens"] == 100
+
+
+@pytest.mark.parametrize("has_evidence", [False, True])
+def test_previous_warning_is_checked_before_republishing_but_history_is_preserved(advisor_client, has_evidence):
+    client, _ = advisor_client
+    sid = new_stream(client)
+    assert append(client, sid, text="患者：没有胸痛。").status_code == 200
+    rid, _ = analyze(client, sid)
+    with client.app.state.db.session_factory() as db:
+        run = db.get(AdvisorRun, rid)
+        saved = run.suggestions[0]
+        warning = {**saved, "category": "red_flag", "title": "胸痛警示"}
+        if has_evidence:
+            warning["evidence"] = [{"segment_id": saved["source_segment_ids"][0], "kind": "clue", "quote": "胸痛"}]
+        else:
+            del warning["evidence"]
+        run.suggestions = [warning]
+        run.metrics = {}
+        db.commit()
+
+    assert status(client, sid)["current"]["suggestions"][0]["category"] == "clarification"
+    assert append(client, sid, revision=1, seq=1, text="没有其他情况。").status_code == 200
+    previous = status(client, sid)["previous"]["suggestions"][0]
+    assert previous["category"] == "clarification" and previous["item_id"] is None
+    assert history(client, sid)[0]["suggestions"][0]["category"] == "red_flag"
+
+
+def test_mismatched_existing_item_does_not_suppress_a_new_topic(advisor_client, monkeypatch):
+    client, advisor = advisor_client
+    original = advisor.suggest
+
+    def mock_suggestions(context):
+        result = original(context)
+        prior_item = context["tracked_items"][0] if context["tracked_items"] else None
+        source = context["segments"][-1]
+        topic_key = "patient.rash.onset" if prior_item else "patient.cough.onset"
+        return AdvisorResult(({
+            **result.suggestions[0], "category": "follow_up", "title": source["text"], "topic_key": topic_key,
+            "existing_item_id": prior_item["id"] if prior_item else None,
+            "evidence": [{"segment_id": source["id"], "kind": "clue", "quote": source["text"]}],
+        },), result.metadata)
+
+    monkeypatch.setattr(advisor, "suggest", mock_suggestions)
+    sid = new_stream(client)
+    assert append(client, sid, text="患者：咳嗽三天。").status_code == 200
+    analyze(client, sid)
+    previous_id = status(client, sid)["current"]["suggestions"][0]["item_id"]
+    response = client.patch(f"/api/sessions/{sid}/items/{previous_id}", json={
+        "expected_revision": 1, "actor": "医生甲", "status": "resolved",
+    })
+    assert response.status_code == 200
+    assert append(client, sid, revision=1, seq=1, text="患者：今天发现皮疹。").status_code == 200
+    analyze(client, sid)
+
+    run = status(client, sid)["current"]
+    next_item, = run["suggestions"]
+    assert next_item["topic_key"] == "patient.rash.onset" and next_item["existing_item_id"] is None
+    assert next_item["item_id"] and next_item["item_id"] != previous_id
+    assert run["metrics"]["suggestion_validation"] == [
+        {"index": 0, "action": "repaired", "code": "item_topic_mismatch"},
+    ]
+    items = client.get(f"/api/sessions/{sid}/items").json()["items"]
+    assert {item["id"]: item["status"] for item in items} == {
+        previous_id: "resolved", next_item["item_id"]: "open",
+    }
 
 
 def test_new_sentences_coalesce_and_superseded_results_never_become_current(advisor_client):

@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 from app.constants import CLINICAL_ROLES
 from app.errors import ApiError
 from app.models import AdvisorRun, AdvisorState, ConsultationItem, ConsultationSession, ProcessingJob, new_id, utcnow
-from app.providers.clinical_advisor import validate_advice
+from app.providers.clinical_advisor import ADVICE_VALIDATION_VERSION, TRACKED_CATEGORIES, validate_advice
+from app.providers.clinical_evidence import review_red_flag
 from app.providers.dialogue import explicit_role
 from app.providers.qwen_client import DraftProviderError
 from app.serializers import iso_utc, segment_dict
@@ -56,6 +57,9 @@ def advice_context(db: Session, session: ConsultationSession) -> dict:
                            "from_this_visit": i.origin_session_id == session.id,
                            "result": i.result} for i in db.scalars(scoped_items(session))],
     }
+    roles = session.dialogue.role_turns if session.dialogue else live_speaker_roles(session, show_inferred=True)
+    if inferred := {r["segment_id"]: r["role"] for r in roles if r["role_basis"] == "inferred"}:
+        context["speaker_roles"] = inferred
     if len(json.dumps(context, ensure_ascii=False)) > 150000:
         raise ApiError(413, "advice_context_too_large", "当前转录超出助手处理范围，原文已保存，请由医生核对。")
     return context
@@ -72,6 +76,27 @@ def run_snapshot(run: AdvisorRun) -> dict:
     }
 
 
+def _published_snapshot(run: AdvisorRun) -> dict:
+    snapshot = run_snapshot(run)
+    if run.metrics.get("suggestion_validation_version") == ADVICE_VALIDATION_VERSION:
+        return snapshot
+
+    suggestions = []
+    for suggestion in run.suggestions:
+        if suggestion["category"] == "red_flag":
+            segments = {source["id"]: source for source in suggestion["sources"]}
+            evidence = suggestion.get("evidence") or [
+                {"segment_id": sid, "kind": "clue", "quote": source["text"][:300]}
+                for sid, source in segments.items()
+            ]
+            reviewed = review_red_flag({**suggestion, "evidence": evidence}, segments, {})
+            if reviewed["category"] == "clarification":
+                suggestion = {**reviewed, "history_sources": [], "item_id": None}
+        suggestions.append(suggestion)
+    snapshot["suggestions"] = suggestions
+    return snapshot
+
+
 def advice_status(db: Session, session_id: str, *, available: bool = True, worker_enabled: bool = True) -> dict:
     session = get_session_or_404(db, session_id)
     state = db.get(AdvisorState, session_id)
@@ -80,7 +105,7 @@ def advice_status(db: Session, session_id: str, *, available: bool = True, worke
     current = bool(available and state and state.enabled and not session.confirmed_version and latest
                    and transcript and transcript.state != "interrupted" and latest.status == "succeeded"
                    and latest.transcript_id == transcript.id and latest.transcript_revision == transcript.revision)
-    current_run = run_snapshot(latest) if current else None
+    current_run = _published_snapshot(latest) if current else None
     if current_run:
         item_ids = [s["item_id"] for s in current_run["suggestions"] if s.get("item_id")]
         if item_ids:
@@ -96,7 +121,7 @@ def advice_status(db: Session, session_id: str, *, available: bool = True, worke
         "pending": bool(state and state.pending_since), "active_run_id": state.active_run_id if state else None,
         "run_count": state.run_count if state else 0,
         "current": current_run,
-        "previous": run_snapshot(latest) if latest and not current else None,
+        "previous": _published_snapshot(latest) if latest and not current else None,
         "error": {"code": state.error_code, "message": state.error_message} if state and state.error_code else None,
         "notice": NOTICE,
     }
@@ -201,7 +226,7 @@ def materialize_suggestions(db, session, run, context, suggestions, fresh):
     emitted, output = set(), []
     for index, suggestion in enumerate(suggestions):
         item_id = None
-        if fresh and suggestion["category"] in ("follow_up", "clarification"):
+        if fresh and suggestion["category"] in TRACKED_CATEGORIES:
             key = suggestion["topic_key"]
             existing = suggestion["existing_item_id"]
             if not existing and key not in by_key:
@@ -220,8 +245,9 @@ def materialize_suggestions(db, session, run, context, suggestions, fresh):
                 continue
             item_id = item.id
             emitted.add(item_id)
+        source_ids = list(dict.fromkeys(ref["segment_id"] for ref in suggestion["evidence"]))
         output.append({**suggestion, "id": f"{run.id}:{index}", "item_id": item_id,
-                       "sources": [sources[s] for s in suggestion["source_segment_ids"]],
+                       "source_segment_ids": source_ids, "sources": [sources[s] for s in source_ids],
                        "history_sources": [history[k] for k in suggestion["history_field_keys"]],
                        "basis_kind": "model_reasoning", "requires_clinician_review": True})
     return output
@@ -231,11 +257,12 @@ def execute_advice(app, run_id: str, context: dict) -> None:
     result, error = None, None
     try:
         result = app.state.clinical_advisor.suggest(context)
-        suggestions = validate_advice({"suggestions": list(result.suggestions)}, context)
+        result = validate_advice({"suggestions": list(result.suggestions)}, context, result.metadata)
     except DraftProviderError as exc:
         error = ApiError(502, exc.code, exc.message, metrics=exc.metadata)
     except (ValueError, TypeError):
-        error = ApiError(502, "advice_invalid_response", "助手建议格式或来源无效。")
+        error = ApiError(502, "advice_invalid_response", "助手建议格式或来源无效。",
+                         metrics=result.metadata if result else None)
     except Exception as exc:
         logger.error("Clinical advisor failed (%s)", type(exc).__name__)
         error = ApiError(502, "advice_failed", "助手分析暂时不可用，转录继续保存。")
@@ -249,7 +276,7 @@ def execute_advice(app, run_id: str, context: dict) -> None:
         state = db.get(AdvisorState, sid)
         now = utcnow()
         # Usage remains auditable even if the provider returns after cancellation/expiry.
-        run.metrics = result.metadata if result else (error.metrics if error else {})
+        run.metrics = error.metrics if error else result.metadata
         if not state or state.active_run_id != run_id or not state.lease_expires_at or state.lease_expires_at <= now:
             if run.status == "running":
                 run.status, run.finished_at = "interrupted", now
@@ -268,7 +295,7 @@ def execute_advice(app, run_id: str, context: dict) -> None:
             run.status, run.error_code, run.error_message = "failed", error.code, error.message
             state.error_code, state.error_message = error.code, error.message
         else:
-            run.suggestions = materialize_suggestions(db, session, run, context, suggestions, fresh)
+            run.suggestions = materialize_suggestions(db, session, run, context, result.suggestions, fresh)
             run.status = "succeeded" if fresh else "superseded"
             if fresh:
                 state.latest_run_id = run.id

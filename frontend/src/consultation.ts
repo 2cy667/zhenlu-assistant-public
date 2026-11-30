@@ -32,6 +32,12 @@ export interface Advice {
   title: string;
   suggestion: string;
   rationale: string;
+  limitations?: string | null;
+  evidence?: {
+    segment_id: string;
+    kind: "clue" | "counterpoint" | "context";
+    quote: string;
+  }[];
   sources: TranscriptSegment[];
   missing_information: string[];
   history_sources: {
@@ -44,6 +50,7 @@ export interface Advice {
   }[];
 }
 interface AdviceRun {
+  transcript_id: string;
   transcript_revision: number;
   suggestions: Advice[];
 }
@@ -63,7 +70,28 @@ export interface LiveSnapshot {
     error: { message: string } | null;
   };
 }
+
+export function visibleAdvice(snapshot: LiveSnapshot | null, workspace: SessionDetail) {
+  const assistant = snapshot?.assistant;
+  const transcript = workspace.transcript;
+  if (!transcript || workspace.confirmed_version || !assistant?.available || !assistant.enabled) return null;
+  const run = assistant.current ?? assistant.previous;
+  if (!run || run.transcript_id !== transcript.id || run.transcript_revision > transcript.revision) return null;
+  return {
+    run,
+    current: run === assistant.current && run.transcript_revision === transcript.revision && transcript.state !== "interrupted",
+  };
+}
+
 export interface FollowUpSummary {
+  prior_visit_for_review?: {
+    session_id: string;
+    visit_started_at: string;
+    confirmed_at: string | null;
+    fields: Pick<ConfirmedField, "key" | "label" | "value">[];
+    follow_up_titles: string[];
+  } | null;
+  pending_items: TrackedItem[];
   previous_record: {
     session_id: string;
     confirmed_at: string;

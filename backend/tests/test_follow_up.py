@@ -80,6 +80,39 @@ def test_summary_uses_only_prior_confirmed_records_and_compares_saved_values(cli
     assert after["previous_record"] == before["previous_record"]
 
 
+def test_revisit_can_review_unconfirmed_visit_without_using_it_as_confirmed_history(client):
+    patient = register(client, "DRAFT-REVIEW")
+    first = visit(client, patient)
+    base = f"/api/sessions/{first}"
+    client.post(base + "/transcript/manual", json={"text": "患者：带了两个药盒。"}).raise_for_status()
+    draft = client.post(base + "/draft").json()["draft"]
+    title = "下次带药盒核对用药"
+    client.post(base + "/items", json={"request_id": "carry", "actor": "医生", "title": title,
+                                       "carry_forward": True}).raise_for_status()
+    revisit = visit(client, patient)
+    url = f"/api/sessions/{revisit}/follow-up-summary"
+    client.post(f"/api/sessions/{revisit}/transcript/stream").raise_for_status()
+    summary = client.get(url).json()
+    review = summary["prior_visit_for_review"]
+    assert review["session_id"] == first and review["confirmed_at"] is None
+    assert {f["key"]: f["value"] for f in review["fields"]} == {f["key"]: f["value"] for f in draft["fields"]}
+    assert review["follow_up_titles"] == [title]
+    assert summary["previous_record"] is None and summary["pending_items"] == []
+    assert client.get(f"/api/sessions/{revisit}/items").json()["items"] == []
+    other = visit(client, register(client, "OTHER-PATIENT"))
+    assert client.get(f"/api/sessions/{other}/follow-up-summary").json()["prior_visit_for_review"] is None
+    assert client.get(base + "/follow-up-summary").json()["prior_visit_for_review"] is None
+
+    record = client.post(base + "/confirm", json={"expected_revision": draft["revision"]}).json()["latest_record"]
+    late = client.get(url).json()
+    assert late["prior_visit_for_review"]["confirmed_at"] == record["confirmed_at"]
+    assert late["previous_record"] is None and late["pending_items"] == []
+    later = visit(client, patient)
+    after = client.get(f"/api/sessions/{later}/follow-up-summary").json()
+    assert after["previous_record"]["record_id"] == record["id"]
+    assert after["prior_visit_for_review"] is None and after["pending_items"][0]["title"] == title
+
+
 def test_carried_item_replay_parallel_updates_and_patient_isolation(client):
     p, other = register(client, "A"), register(client, "B")
     first = visit(client, p)
@@ -164,8 +197,9 @@ def test_advisor_separates_sources_tracks_rephrasing_and_preserves_doctor_decisi
             return AdvisorResult(({"category": "clarification", "title": "核对用药" if len(context["segments"]) == 1 else "再核对药名",
                                    "topic_key": "patient.medication.name", "existing_item_id": None,
                                    "history_field_keys": ["medication_history"], "missing_information": ["药名"],
-                                   "suggestion": "请确认用药记录。", "rationale": "本次提到药物。",
-                                   "source_segment_ids": [context["segments"][-1]["id"]]},))
+                                   "suggestion": "请确认用药记录。", "rationale": "本次提到药物。", "limitations": None,
+                                   "evidence": [{"segment_id": context["segments"][-1]["id"], "kind": "clue",
+                                                 "quote": context["segments"][-1]["text"]}]},))
 
     client.app.state.clinical_advisor = Advisor()
     append(0, "患者：我今天停药了。")
